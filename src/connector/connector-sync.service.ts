@@ -132,6 +132,8 @@ export class ConnectorSyncService {
   private async snapshotSql(work: ConnectorWork, tables: any[]) {
     const engine = work.dataSource.engine;
     const cred = process.env.SOURCE_CREDENTIAL || "";
+    const logical = engine === "postgresql" && this.pgLogicalConfigured(work);
+    const snapshotBoundaryLsn = logical ? await this.capturePgLsn(work, cred).catch(() => null) : null;
     for (const t of tables) {
       const streamKey = `${t.schema}.${t.name}`;
       const cp = this.checkpointFor(work, streamKey);
@@ -143,7 +145,7 @@ export class ConnectorSyncService {
         await this.cp.ingest({
           streamKey,
           kind: "snapshot",
-          checkpoint: { ...cp, table: streamKey, snapshotDone: true, snapshotOffset: offset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
+          checkpoint: { ...cp, table: streamKey, snapshotDone: true, snapshotOffset: offset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null, snapshotLsn: cp.snapshotLsn ?? snapshotBoundaryLsn ?? null },
           events: [],
         });
         continue;
@@ -160,9 +162,22 @@ export class ConnectorSyncService {
       await this.cp.ingest({
         streamKey,
         kind: "snapshot",
-        checkpoint: { ...cp, table: streamKey, snapshotDone: done, snapshotOffset: nextOffset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
+        checkpoint: { ...cp, table: streamKey, snapshotDone: done, snapshotOffset: nextOffset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null, snapshotLsn: cp.snapshotLsn ?? snapshotBoundaryLsn ?? null },
         events,
       });
+    }
+  }
+
+  private async capturePgLsn(work: ConnectorWork, cred: string): Promise<string | null> {
+    const { Client } = await import("pg");
+    const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
+    const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+    await client.connect();
+    try {
+      const res = await client.query("SELECT pg_current_wal_lsn()::text AS lsn");
+      return (res.rows?.[0]?.lsn as string) || null;
+    } finally {
+      await client.end().catch(() => {});
     }
   }
 
@@ -344,13 +359,15 @@ export class ConnectorSyncService {
     const publication = cfg.logicalPublication ? String(cfg.logicalPublication) : undefined;
     const streamKey = "postgres:logical";
     const cp = this.checkpointFor(work, streamKey);
+    const tableCheckpoints = (work.checkpoints || []).filter((c) => String(c.streamKey || "").includes(".")).map((c: any) => c.checkpoint || {});
+    const snapshotLsn = cp.lsn || cp.snapshotLsn || tableCheckpoints.find((c: any) => c.snapshotLsn)?.snapshotLsn || null;
     // @ts-ignore optional dependency used by connector runtime
     const mod = await import("pg-logical-replication");
     const { LogicalReplicationService, PgoutputPlugin } = mod as any;
     const service = new LogicalReplicationService({ connectionString: cred }, { acknowledge: { auto: false, timeoutSeconds: 0 } });
     const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: publication ? [publication] : [] });
     const events: any[] = [];
-    let lastLsn: string | null = cp.lsn ?? null;
+    let lastLsn: string | null = snapshotLsn;
     const flush = async () => {
       if (!events.length) return;
       await this.cp.ingest({
@@ -376,7 +393,7 @@ export class ConnectorSyncService {
           try { await service.acknowledge(_lsn); } catch {}
         }
       });
-      await service.subscribe(plugin, slot);
+      await service.subscribe(plugin, slot, lastLsn || undefined);
       await flush();
       if (lastLsn) { try { await service.acknowledge(lastLsn); } catch {} }
     } finally {

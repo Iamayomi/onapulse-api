@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Client } from 'pg';
-import { DataSourceEngine, DataSourceErrorCode } from '@/common';
+import { DataSourceEngine, DataSourceErrorCode, DataSourceStatus } from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
 import { StructuredLogger } from '@/common/logging/structured-logger';
 import { ResponseBuilder, createNotFoundError } from '@/common/responses';
@@ -120,11 +120,21 @@ export class DiscoverDataSourceSchemaUseCase {
 
     const lastDiscoveredAt = new Date();
     const schemaHash = createHash("sha256").update(JSON.stringify(tables)).digest("hex");
+    const existing = await this.selectionRepo.findForSource(input.organizationId, source.id);
+    const previousHash = existing?.schema_hash ?? null;
+    const hasSelection = Array.isArray(existing?.selected_tables) && (existing!.selected_tables as any[]).length > 0;
+    const driftDetected = !!(previousHash && previousHash !== schemaHash && hasSelection);
     await this.selectionRepo.upsertForSource(input.organizationId, source.id, {
       discovered_schema: tables as unknown[],
       last_discovered_at: lastDiscoveredAt,
       schema_hash: schemaHash,
     });
+    if (driftDetected) {
+      await this.dataSourceRepo.markStatus(source.id, input.organizationId, {
+        status: DataSourceStatus.DEGRADED,
+        safe_error_code: DataSourceErrorCode.SCHEMA_DRIFT_DETECTED,
+      } as any);
+    }
 
     await this.audit.record({
       organization_id: input.organizationId,
@@ -132,7 +142,7 @@ export class DiscoverDataSourceSchemaUseCase {
       action: 'data_source.schema_discovered',
       resource_type: 'data_source',
       resource_id: source.id,
-      metadata: { engine: source.engine, tableCount: tables.length },
+      metadata: { engine: source.engine, tableCount: tables.length, schemaHash, driftDetected },
       request_id: input.requestId,
     });
 
