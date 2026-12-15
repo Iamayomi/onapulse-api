@@ -78,6 +78,7 @@ export class GetDataSourceStatusUseCase {
         this.deadLetterRepo.listForSource(organizationId, source.id, 100),
         this.selectionRepo.findForSource(organizationId, source.id),
       ]);
+      const unresolvedDeadLetters = deadLetters.filter((d: any) => !d.resolved_at);
 
       const now = Date.now();
       const age = (d: Date | null | undefined) => d ? Math.max(0, Math.floor((now - new Date(d).getTime()) / 1000)) : null;
@@ -128,7 +129,7 @@ export class GetDataSourceStatusUseCase {
           lastAcceptedAt,
           freshnessSeconds: age(lastAcceptedAt ?? lastEventAt),
         },
-        deadLetterCount: deadLetters.length,
+        deadLetterCount: unresolvedDeadLetters.length,
         schema: {
           lastDiscoveredAt: selection?.last_discovered_at ?? null,
           schemaHash: selection?.schema_hash ?? null,

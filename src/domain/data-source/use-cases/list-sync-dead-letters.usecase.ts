@@ -25,6 +25,10 @@ export class ListSyncDeadLettersUseCase {
         reason: r.reason,
         safeErrorCode: r.safe_error_code,
         payload: r.payload,
+        replayCount: (r as any).replay_count ?? 0,
+        lastReplayAt: (r as any).last_replay_at ?? null,
+        resolvedAt: (r as any).resolved_at ?? null,
+        resolutionNote: (r as any).resolution_note ?? null,
         createdAt: r.created_at,
       })), "Dead letters retrieved");
     } catch (error) {

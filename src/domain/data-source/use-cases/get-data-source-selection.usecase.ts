@@ -39,6 +39,7 @@ export class GetDataSourceSelectionUseCase {
                 sensitiveFields: selection.sensitive_fields ?? [],
                 configVersion: selection.config_version ?? 1,
                 lastDiscoveredAt: selection.last_discovered_at ?? null,
+                schemaHash: selection.schema_hash ?? null,
               }
             : {
                 discoveredSchema: [],
@@ -46,6 +47,7 @@ export class GetDataSourceSelectionUseCase {
                 sensitiveFields: [],
                 configVersion: 1,
                 lastDiscoveredAt: null,
+                schemaHash: null,
               },
         },
         'Data source selection retrieved',
