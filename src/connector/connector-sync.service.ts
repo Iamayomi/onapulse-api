@@ -111,13 +111,22 @@ export class ConnectorSyncService {
     if (work.dataSource.engine === "mongodb") {
       await this.snapshotMongo(work, selected);
       await this.mongoChangeStreamWindow(work);
-      return { discovered: discovered.length, selected: selected.length, mode: "mongo" };
+      return { discovered: discovered.length, selected: selected.length, mode: "mongo-snapshot+change-stream" };
     }
 
-    // SQL: snapshot baseline + cursor polling CDC (idempotent). Native WAL/binlog/SQL Agent readers are a follow-up.
+    // SQL snapshot baseline (resumable). Then CDC:
     await this.snapshotSql(work, selected);
+    if (work.dataSource.engine === "postgresql" && this.pgLogicalConfigured(work)) {
+      await this.incrementalPgLogical(work);
+      return { discovered: discovered.length, selected: selected.length, mode: "postgres-snapshot+logical-slot" };
+    }
     await this.incrementalSql(work, selected);
-    return { discovered: discovered.length, selected: selected.length, mode: "sql-snapshot+cursor-cdc" };
+    return { discovered: discovered.length, selected: selected.length, mode: `sql-snapshot+cursor-cdc${work.dataSource.engine === "postgresql" ? "" : ""}` };
+  }
+
+  private pgLogicalConfigured(work: ConnectorWork): boolean {
+    const cfg = (work.dataSource.source_config ?? {}) as any;
+    return String(cfg.cdcMode || "").toLowerCase() === "logical_slot" && !!cfg.logicalSlot;
   }
 
   private async snapshotSql(work: ConnectorWork, tables: any[]) {
@@ -159,12 +168,14 @@ export class ConnectorSyncService {
 
   private async readRows(engine: string, work: ConnectorWork, cred: string, t: any, limit: number, offset = 0): Promise<any[]> {
     const ref = this.tableRef(engine, t);
+    const orderCol = this.pickOrderColumn(t.columns || []);
+    const orderSql = orderCol ? ` ORDER BY ${this.quoteIdent(engine, orderCol)} ASC` : "";
     if (engine === "postgresql") {
       const { Client } = await import("pg");
       const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
       const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
       await client.connect();
-      try { const res = await client.query(`SELECT * FROM ${ref} OFFSET $1 LIMIT $2`, [offset, limit]); return res.rows; }
+      try { const res = await client.query(`SELECT * FROM ${ref}${orderSql} OFFSET $1 LIMIT $2`, [offset, limit]); return res.rows; }
       finally { await client.end().catch(() => {}); }
     }
     if (engine === "mysql") {
@@ -172,7 +183,7 @@ export class ConnectorSyncService {
       const mysql = await import("mysql2/promise");
       const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
       const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
-      try { const [rows] = await conn.query(`SELECT * FROM ${ref} LIMIT ? OFFSET ?`, [limit, offset]); return rows as any[]; }
+      try { const [rows] = await conn.query(`SELECT * FROM ${ref}${orderSql} LIMIT ? OFFSET ?`, [limit, offset]); return rows as any[]; }
       finally { await conn.end().catch(() => {}); }
     }
     // @ts-ignore
@@ -182,7 +193,8 @@ export class ConnectorSyncService {
       const req = pool.request();
       req.input("offset", offset);
       req.input("limit", limit);
-      const res = await req.query(`SELECT * FROM ${ref} ORDER BY (SELECT NULL) OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`);
+      const mssqlOrder = orderSql || " ORDER BY (SELECT NULL)";
+      const res = await req.query(`SELECT * FROM ${ref}${mssqlOrder} OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`);
       return res.recordset as any[];
     }
     finally { await pool.close().catch(() => {}); }
@@ -277,6 +289,16 @@ export class ConnectorSyncService {
     return null;
   }
 
+  private pickOrderColumn(columns: any[]): string | null {
+    const cols = (columns || []).map((c: any) => String(c.name || c.column_name || "")).filter(Boolean);
+    const lower = new Map(cols.map((c: string) => [c.toLowerCase(), c]));
+    for (const c of ["id", "_id", "uuid", "created_at", "updated_at"]) {
+      const found = lower.get(c);
+      if (found) return found;
+    }
+    return cols[0] ?? null;
+  }
+
   private quoteIdent(engine: string, name: string): string {
     if (engine === "mysql") return "`" + name.replace(/`/g, "``") + "`";
     if (engine === "mssql") return "[" + name.replace(/\]/g, "]]") + "]";
@@ -309,9 +331,57 @@ export class ConnectorSyncService {
       await this.cp.ingest({
         streamKey,
         kind: "cdc",
-        checkpoint: { table: streamKey, cursorColumn: cursor, cursorValue: maxCursor, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
+        checkpoint: { ...cp, table: streamKey, cursorColumn: cursor, cursorValue: maxCursor, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null, mode: "cursor-poll" },
         events,
       });
+    }
+  }
+
+  private async incrementalPgLogical(work: ConnectorWork) {
+    const cred = process.env.SOURCE_CREDENTIAL || "";
+    const cfg = (work.dataSource.source_config ?? {}) as any;
+    const slot = String(cfg.logicalSlot);
+    const publication = cfg.logicalPublication ? String(cfg.logicalPublication) : undefined;
+    const streamKey = "postgres:logical";
+    const cp = this.checkpointFor(work, streamKey);
+    // @ts-ignore optional dependency used by connector runtime
+    const mod = await import("pg-logical-replication");
+    const { LogicalReplicationService, PgoutputPlugin } = mod as any;
+    const service = new LogicalReplicationService({ connectionString: cred }, { acknowledge: { auto: false, timeoutSeconds: 0 } });
+    const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: publication ? [publication] : [] });
+    const events: any[] = [];
+    let lastLsn: string | null = cp.lsn ?? null;
+    const flush = async () => {
+      if (!events.length) return;
+      await this.cp.ingest({
+        streamKey,
+        kind: "cdc",
+        checkpoint: { ...cp, lsn: lastLsn, slot, publication: publication ?? null, mode: "logical-slot", at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null },
+        events: events.splice(0, events.length),
+      });
+    };
+    const timer = setTimeout(async () => { try { await flush(); await service.stop(); } catch {} }, 10000);
+    try {
+      service.on("data", async (_lsn: string, msg: any) => {
+        if (!msg?.tag) return;
+        const tag = String(msg.tag);
+        if (!["insert", "update", "delete"].includes(tag)) return;
+        const table = msg.relation?.name || "unknown";
+        const payload = msg.new || msg.old || msg.key || {};
+        const eventId = this.stableEventId([work.dataSource.id, "pg-logical", slot, String(msg.transactionXid || ""), table, tag, JSON.stringify(payload).slice(0, 500)]);
+        lastLsn = _lsn || lastLsn;
+        events.push({ eventId, table, op: tag, payload, eventTime: new Date().toISOString() });
+        if (events.length >= 100) {
+          await flush();
+          try { await service.acknowledge(_lsn); } catch {}
+        }
+      });
+      await service.subscribe(plugin, slot);
+      await flush();
+      if (lastLsn) { try { await service.acknowledge(lastLsn); } catch {} }
+    } finally {
+      clearTimeout(timer);
+      try { await service.stop(); } catch {}
     }
   }
 

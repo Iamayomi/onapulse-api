@@ -19,44 +19,64 @@ export class BackfillClickHouseUseCase {
     private readonly audit: RecordAuditEventService,
   ) {}
 
-  async execute(input: { organizationId: string; dataSourceId: string; actorUserId: string; requestId?: string; limit?: number }): Promise<IApiResponse<{ enabled: boolean; eventsSent: number; statesSent: number }>> {
+  async execute(input: { organizationId: string; dataSourceId: string; actorUserId: string; requestId?: string; limit?: number }): Promise<IApiResponse<{ enabled: boolean; eventsSent: number; statesSent: number; batches: number }>> {
     try {
       const source = await this.dataSourceRepo.findByIdForOrg(input.dataSourceId, input.organizationId);
       if (!source) return ResponseBuilder.error(createNotFoundError("Data source", "id"));
       if (!this.clickhouse.isEnabled()) {
-        return ResponseBuilder.success({ enabled: false, eventsSent: 0, statesSent: 0 }, "ClickHouse is not configured; nothing to backfill");
+        return ResponseBuilder.success({ enabled: false, eventsSent: 0, statesSent: 0, batches: 0 }, "ClickHouse is not configured; nothing to backfill");
       }
 
-      const limit = Math.min(Math.max(input.limit ?? 1000, 1), 5000);
-      const events = await this.eventRepo.listForSource(input.organizationId, input.dataSourceId, undefined, limit);
-      const states = await this.stateRepo.listForSource(input.organizationId, input.dataSourceId, undefined, limit);
+      const batchSize = Math.min(Math.max(input.limit ?? 1000, 1), 5000);
+      let eventsSent = 0;
+      let statesSent = 0;
+      let batches = 0;
 
-      const chEvents = events.map((e: any) => ({
-        organization_id: e.organization_id,
-        data_source_id: e.data_source_id,
-        event_id: e.event_id,
-        table_name: e.table_name ?? "",
-        op: e.op ?? "",
-        schema_version: e.schema_version ?? "v1",
-        source_event_time: e.source_event_time ? new Date(e.source_event_time).toISOString() : null,
-        accepted_at: (e.accepted_at ? new Date(e.accepted_at) : new Date()).toISOString(),
-        payload_json: JSON.stringify(e.payload ?? {}),
-        mapped_payload_json: JSON.stringify(e.mapped_payload ?? {}),
-      }));
-      const chStates = states.map((r: any) => ({
-        organization_id: r.organization_id,
-        data_source_id: r.data_source_id,
-        table_name: r.table_name,
-        record_key: r.record_key,
-        schema_version: r.schema_version ?? "v1",
-        is_deleted: r.is_deleted ? 1 : 0,
-        source_event_time: r.source_event_time ? new Date(r.source_event_time).toISOString() : null,
-        updated_at: (r.updated_at ? new Date(r.updated_at) : new Date()).toISOString(),
-        payload_json: JSON.stringify(r.payload ?? {}),
-      }));
+      // Chunked replay from Postgres source-of-truth tables. ReplacingMergeTree makes re-inserts idempotent.
+      let afterEventId: string | undefined;
+      for (;;) {
+        const events = await this.eventRepo.listForSource(input.organizationId, input.dataSourceId, afterEventId, batchSize);
+        if (!events.length) break;
+        batches++;
+        const chEvents = events.map((e: any) => ({
+          organization_id: e.organization_id,
+          data_source_id: e.data_source_id,
+          event_id: e.event_id,
+          table_name: e.table_name ?? "",
+          op: e.op ?? "",
+          schema_version: e.schema_version ?? "v1",
+          source_event_time: e.source_event_time ? new Date(e.source_event_time).toISOString() : null,
+          accepted_at: (e.accepted_at ? new Date(e.accepted_at) : new Date()).toISOString(),
+          payload_json: JSON.stringify(e.payload ?? {}),
+          mapped_payload_json: JSON.stringify(e.mapped_payload ?? {}),
+        }));
+        const ok = await this.clickhouse.insertEvents(chEvents);
+        if (ok) eventsSent += chEvents.length;
+        afterEventId = (events[events.length - 1] as any).id;
+        if (events.length < batchSize) break;
+      }
 
-      const okEvents = await this.clickhouse.insertEvents(chEvents);
-      const okStates = await this.clickhouse.insertCurrentState(chStates);
+      let afterStateId: string | undefined;
+      for (;;) {
+        const states = await this.stateRepo.listForSource(input.organizationId, input.dataSourceId, afterStateId, batchSize);
+        if (!states.length) break;
+        batches++;
+        const chStates = states.map((r: any) => ({
+          organization_id: r.organization_id,
+          data_source_id: r.data_source_id,
+          table_name: r.table_name,
+          record_key: r.record_key,
+          schema_version: r.schema_version ?? "v1",
+          is_deleted: r.is_deleted ? 1 : 0,
+          source_event_time: r.source_event_time ? new Date(r.source_event_time).toISOString() : null,
+          updated_at: (r.updated_at ? new Date(r.updated_at) : new Date()).toISOString(),
+          payload_json: JSON.stringify(r.payload ?? {}),
+        }));
+        const ok = await this.clickhouse.insertCurrentState(chStates);
+        if (ok) statesSent += chStates.length;
+        afterStateId = (states[states.length - 1] as any).id;
+        if (states.length < batchSize) break;
+      }
 
       await this.audit.record({
         organization_id: input.organizationId,
@@ -64,11 +84,11 @@ export class BackfillClickHouseUseCase {
         action: "data_source.clickhouse_backfill",
         resource_type: "data_source",
         resource_id: source.id,
-        metadata: { eventsConsidered: chEvents.length, statesConsidered: chStates.length, okEvents, okStates },
+        metadata: { eventsSent, statesSent, batches, batchSize },
         request_id: input.requestId,
       });
 
-      return ResponseBuilder.success({ enabled: true, eventsSent: okEvents ? chEvents.length : 0, statesSent: okStates ? chStates.length : 0 }, "ClickHouse backfill attempted");
+      return ResponseBuilder.success({ enabled: true, eventsSent, statesSent, batches }, "ClickHouse backfill completed");
     } catch (error) {
       this.logger.error("ClickHouse backfill failed", error);
       return ResponseBuilder.internalError("Failed to backfill ClickHouse");

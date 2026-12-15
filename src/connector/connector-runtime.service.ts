@@ -9,6 +9,7 @@ export class ConnectorRuntimeService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private running = false;
+  private failures = 0;
 
   constructor(
     private readonly config: ConfigService,
@@ -25,13 +26,19 @@ export class ConnectorRuntimeService implements OnModuleInit, OnModuleDestroy {
     this.cp.assertConfigured();
     this.logger.log(`Connector runtime starting for connector ${this.cp.getId()}`);
     await this.tick();
-    const interval = Number(this.config.get<string>("CONNECTOR_POLL_MS") || 10000);
-    this.timer = setInterval(() => void this.tick(), interval);
+    this.scheduleNext(Number(this.config.get<string>("CONNECTOR_POLL_MS") || 10000));
   }
 
   async onModuleDestroy() {
     this.stopped = true;
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
+  }
+
+  private scheduleNext(baseMs: number) {
+    if (this.stopped) return;
+    const backoff = Math.min(baseMs * Math.max(1, 2 ** Math.min(this.failures, 4)), 5 * 60_000);
+    const jitter = Math.floor(Math.random() * Math.min(1000, Math.max(1, backoff / 4)));
+    this.timer = setTimeout(() => void this.tick().finally(() => this.scheduleNext(baseMs)), backoff + jitter);
   }
 
   private async tick() {
@@ -49,17 +56,20 @@ export class ConnectorRuntimeService implements OnModuleInit, OnModuleDestroy {
       }
       const result = await this.sync.syncOnce(work);
       this.logger.log(`Sync cycle completed: ${JSON.stringify(result)}`);
+      this.failures = 0;
       await this.cp.heartbeat("onapulse-connector/0.2.0", null, {
         engines: ["postgresql", "mysql", "mssql", "mongodb"],
         mode: "outbound-polling",
         lastResult: result,
       });
     } catch (error) {
+      this.failures++;
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Connector cycle failed: ${message}`);
+      this.logger.warn(`Connector cycle failed (failure=${this.failures}): ${message}`);
       try {
         await this.cp.heartbeat("onapulse-connector/0.2.0", "CONNECTOR_CYCLE_FAILED", {
           engines: ["postgresql", "mysql", "mssql", "mongodb"],
+          failures: this.failures,
         });
       } catch {}
     } finally {
