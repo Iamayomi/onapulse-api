@@ -1,4 +1,5 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
+import { DataSource } from "typeorm";
 import {
   MembershipRole,
   MembershipStatus,
@@ -11,6 +12,8 @@ import { SlugUtil } from "@/common/utils/slug.util";
 import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
 import { OrganizationRepository } from "@/infrastructure/database/organization/organization.repository";
 import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
+import { Organization as OrganizationEntity } from "@/infrastructure/database/organization/organization.entity";
+import { OrganizationMembership as OrganizationMembershipEntity } from "@/infrastructure/database/organization-membership/organization-membership.entity";
 import { Organization } from "../entities/organization.entity";
 import { OrganizationMembership } from "../entities/organization-membership.entity";
 import {
@@ -34,6 +37,7 @@ export class CreateOrganizationUseCase {
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly audit: RecordAuditEventService,
     private readonly slugUtil: SlugUtil,
+    @Inject(DataSource) private readonly dataSource: DataSource,
   ) {}
 
   async execute(
@@ -50,28 +54,46 @@ export class CreateOrganizationUseCase {
         candidate => this.organizationRepo.existsBySlug(candidate),
       );
 
-      const organization = await this.organizationRepo.save(
-        Organization.create({
+      // Atomic: org + owner membership must be created together or not at all.
+      const { organization, membership } = await this.dataSource.transaction(async (manager) => {
+        const orgRepo = manager.getRepository(OrganizationEntity);
+        const memRepo = manager.getRepository(OrganizationMembershipEntity);
+
+        const orgEntity = orgRepo.create({
           name,
           slug,
           status: OrganizationStatus.ACTIVE,
-        }),
-      );
+        });
+        const savedOrg = await orgRepo.save(orgEntity);
 
-      let membership: OrganizationMembership;
-      try {
-        membership = await this.membershipRepo.save(
-          OrganizationMembership.create({
-            organization_id: organization.id,
-            user_id: input.userId,
-            role: MembershipRole.OWNER,
-            status: MembershipStatus.ACTIVE,
+        const memEntity = memRepo.create({
+          organization_id: savedOrg.id,
+          user_id: input.userId,
+          role: MembershipRole.OWNER,
+          status: MembershipStatus.ACTIVE,
+        });
+        const savedMem = await memRepo.save(memEntity);
+
+        return {
+          organization: Organization.fromPersistence({
+            id: savedOrg.id,
+            name: savedOrg.name,
+            slug: savedOrg.slug,
+            status: savedOrg.status,
+            created_at: savedOrg.created_at,
+            updated_at: savedOrg.updated_at,
           }),
-        );
-      } catch (membershipError) {
-        await this.organizationRepo.hardDeleteDomain(organization.id);
-        throw membershipError;
-      }
+          membership: OrganizationMembership.fromPersistence({
+            id: savedMem.id,
+            organization_id: savedMem.organization_id,
+            user_id: savedMem.user_id,
+            role: savedMem.role,
+            status: savedMem.status,
+            created_at: savedMem.created_at,
+            updated_at: savedMem.updated_at,
+          }),
+        };
+      });
 
       await this.audit.record({
         organization_id: organization.id,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MembershipRole } from "@/common";
-import { OrganizationPolicy } from "./organization.policy";
+import { OrganizationPolicy } from "@/domain/organization/policies/organization.policy";
 
 describe("OrganizationPolicy", () => {
   const policy = new OrganizationPolicy();

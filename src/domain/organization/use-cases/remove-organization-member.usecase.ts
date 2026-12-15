@@ -1,4 +1,6 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
+import { DataSource } from "typeorm";
+import { OrganizationMembership as OrganizationMembershipEntity } from "@/infrastructure/database/organization-membership/organization-membership.entity";
 import { MembershipStatus } from "@/common";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { StructuredLogger } from "@/common/logging/structured-logger";
@@ -31,6 +33,7 @@ export class RemoveOrganizationMemberUseCase {
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly policy: OrganizationPolicy,
     private readonly audit: RecordAuditEventService,
+    @Inject(DataSource) private readonly dataSource: DataSource,
   ) {}
 
   async execute(input: RemoveOrganizationMemberInput): Promise<IApiResponse> {
@@ -59,30 +62,50 @@ export class RemoveOrganizationMemberUseCase {
         );
       }
 
-      if (target.isOwner) {
-        if (!this.policy.canGrantOwnership(actor.role)) {
-          return ResponseBuilder.error(
-            createPermissionDeniedError("Only an owner can remove an owner"),
-          );
-        }
-
-        const owners = await this.membershipRepo.countActiveOwners(
-          input.organizationId,
+      if (target.isOwner && !this.policy.canGrantOwnership(actor.role)) {
+        return ResponseBuilder.error(
+          createPermissionDeniedError("Only an owner can remove an owner"),
         );
-        if (owners <= 1) {
-          return ResponseBuilder.error(
-            createConflictError(
-              "An organization must keep at least one owner",
-            ),
-          );
-        }
       }
 
-      await this.membershipRepo.updateStatus(
-        input.organizationId,
-        input.memberUserId,
-        MembershipStatus.REVOKED,
-      );
+      // Enforce owner invariant atomically: lock active-owner rows for this org.
+      const removed = await this.dataSource.transaction(async (manager) => {
+        const repo = manager.getRepository(OrganizationMembershipEntity);
+        const row = await repo.findOne({
+          where: {
+            organization_id: input.organizationId,
+            user_id: input.memberUserId,
+          },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!row || row.status !== MembershipStatus.ACTIVE) {
+          return { ok: false as const, reason: "not_found" as const };
+        }
+        if (row.role === "owner") {
+          const owners = await repo
+            .createQueryBuilder("m")
+            .setLock("pessimistic_write")
+            .where("m.organization_id = :orgId", { orgId: input.organizationId })
+            .andWhere("m.role = :role", { role: "owner" })
+            .andWhere("m.status = :status", { status: MembershipStatus.ACTIVE })
+            .getCount();
+          if (owners <= 1) {
+            return { ok: false as const, reason: "last_owner" as const };
+          }
+        }
+        row.status = MembershipStatus.REVOKED;
+        await repo.save(row);
+        return { ok: true as const };
+      });
+
+      if (!removed.ok) {
+        if (removed.reason === "last_owner") {
+          return ResponseBuilder.error(
+            createConflictError("An organization must keep at least one owner"),
+          );
+        }
+        return ResponseBuilder.error(createNotFoundError("Membership", "userId"));
+      }
 
       await this.audit.record({
         organization_id: input.organizationId,

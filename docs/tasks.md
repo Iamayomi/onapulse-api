@@ -15,10 +15,10 @@ This is the proposed build order for the MVP. Check items off as they are comple
 
 - [x] Set up the NestJS modular monolith and shared configuration/logging conventions.
 - [x] Set up PostgreSQL schema and migrations for organizations, users, memberships, roles and audit events.
-- [~] Implement authentication, organization context and authorization guards. _(Auth login/refresh/logout/verify-email flows exist; register/invite are intentionally trimmed pending rebuild. Organization context + tenant guard not wired to HTTP yet.)_
-- [~] Add tenant-scoped repositories and verify all resource lookups enforce organization ownership. _(Repositories + membership-derived access checks exist; no tenant-scoped HTTP/resource controllers yet, so enforcement is only exercised in domain use cases/tests.)_
+- [~] Implement authentication, organization context and authorization guards. _(Auth implemented: register/login/refresh/logout, 6-letter email OTP verify/resend, forgot/reset/change password, Google/GitHub/Apple sign-in with device/new-IP security signals and session revocation. Missing: organization-selection context propagation, tenant/organization HTTP guard + decorator, and org-scoped request enforcement on routes.)_
+- [~] Add tenant-scoped repositories and verify all resource lookups enforce organization ownership. _(Org/membership/audit repos + membership-derived domain use cases/policy exist and deny access without an active membership; no organization/tenant-scoped HTTP controllers yet, and owner-invariant mutations are not enforced in DB transactions/row locks.)_
 - [ ] Build initial Next.js workspace and sign-in flows.
-- [ ] Add Docker-based local development for the API, web app, PostgreSQL, ClickHouse and Redis.
+- [~] Add Docker-based local development for the API, web app, PostgreSQL, ClickHouse and Redis. _(Dockerfile + docker-compose added for API + PostgreSQL + Redis; web app and ClickHouse are not included yet.)_
 
 ## Phase 2 — Data source and connector foundation
 
