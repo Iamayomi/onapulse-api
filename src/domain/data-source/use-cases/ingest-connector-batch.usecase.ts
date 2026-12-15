@@ -11,6 +11,7 @@ import { SyncCheckpointRepository } from "@/infrastructure/database/sync-checkpo
 import { SyncRunRepository } from "@/infrastructure/database/sync-run/sync-run.repository";
 import { IngestedEventRepository } from "@/infrastructure/database/ingested-event/ingested-event.repository";
 import { CurrentStateRecordRepository } from "@/infrastructure/database/current-state/current-state-record.repository";
+import { ClickHouseService } from "@/infrastructure/clickhouse/clickhouse.service";
 
 type InEvent = { eventId: string; table?: string; op?: string; payload?: Record<string, unknown>; eventTime?: string };
 
@@ -26,6 +27,7 @@ export class IngestConnectorBatchUseCase {
     private readonly eventRepo: IngestedEventRepository,
     private readonly currentStateRepo: CurrentStateRecordRepository,
     private readonly audit: RecordAuditEventService,
+    private readonly clickhouse: ClickHouseService,
   ) {}
 
   async execute(input: {
@@ -72,6 +74,8 @@ export class IngestConnectorBatchUseCase {
       let accepted = 0;
       let duplicates = 0;
       let rejected = 0;
+      const chEvents: Array<Record<string, unknown>> = [];
+      const chStates: Array<Record<string, unknown>> = [];
 
       for (const ev of input.events ?? []) {
         if (!ev?.eventId || typeof ev.eventId !== "string") { rejected++; continue; }
@@ -83,7 +87,9 @@ export class IngestConnectorBatchUseCase {
 
         const payload = this.applySensitiveRules(ev.table, (ev.payload ?? {}) as Record<string, unknown>, sensitiveRules);
         const mapped = this.mapPayload(payload);
-        const sourceEventTime = ev.eventTime ? new Date(ev.eventTime) : null;
+        const sourceEventTimeRaw = ev.eventTime ? new Date(ev.eventTime) : null;
+        const sourceEventTime = sourceEventTimeRaw && !Number.isNaN(sourceEventTimeRaw.getTime()) ? sourceEventTimeRaw : null;
+        const acceptedAt = new Date();
 
         const inserted = await this.eventRepo.insertIfNew({
           organization_id: connector.organization_id,
@@ -94,8 +100,8 @@ export class IngestConnectorBatchUseCase {
           payload,
           mapped_payload: mapped,
           schema_version: "v1",
-          source_event_time: sourceEventTime && !Number.isNaN(sourceEventTime.getTime()) ? sourceEventTime : null,
-          accepted_at: new Date(),
+          source_event_time: sourceEventTime,
+          accepted_at: acceptedAt,
         } as any);
 
         if (inserted) {
@@ -109,14 +115,42 @@ export class IngestConnectorBatchUseCase {
             record_key: recordKey,
             schema_version: "v1",
             payload: isDelete ? {} : mapped,
-            source_event_time: sourceEventTime && !Number.isNaN(sourceEventTime.getTime()) ? sourceEventTime : null,
+            source_event_time: sourceEventTime,
             last_event_id: ev.eventId,
             is_deleted: isDelete,
           } as any);
+
+          chEvents.push({
+            organization_id: connector.organization_id,
+            data_source_id: source.id,
+            event_id: ev.eventId,
+            table_name: ev.table ?? "",
+            op: ev.op ?? "",
+            schema_version: "v1",
+            source_event_time: sourceEventTime ? sourceEventTime.toISOString() : null,
+            accepted_at: acceptedAt.toISOString(),
+            payload_json: JSON.stringify(payload),
+            mapped_payload_json: JSON.stringify(mapped),
+          });
+          chStates.push({
+            organization_id: connector.organization_id,
+            data_source_id: source.id,
+            table_name: ev.table ?? "unknown",
+            record_key: recordKey,
+            schema_version: "v1",
+            is_deleted: isDelete ? 1 : 0,
+            source_event_time: sourceEventTime ? sourceEventTime.toISOString() : null,
+            updated_at: acceptedAt.toISOString(),
+            payload_json: JSON.stringify(isDelete ? {} : mapped),
+          });
         } else {
           duplicates++;
         }
       }
+
+      // Best-effort ClickHouse sink (non-fatal; Postgres remains source of truth).
+      await this.clickhouse.insertEvents(chEvents).catch(() => undefined);
+      await this.clickhouse.insertCurrentState(chStates).catch(() => undefined);
 
       const checkpointStatus = "healthy";
       await this.checkpointRepo.upsertCheckpoint({

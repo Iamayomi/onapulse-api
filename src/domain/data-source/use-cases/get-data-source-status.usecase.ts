@@ -16,6 +16,7 @@ export interface DataSourceStatusView {
     status: string;
     agent_version: string | null;
     last_heartbeat_at: Date | null;
+    heartbeat_age_seconds: number | null;
     revoked_at: Date | null;
     created_at: Date;
   }>;
@@ -25,6 +26,7 @@ export interface DataSourceStatusView {
     lastEventAt: Date | null;
     lastAcceptedAt: Date | null;
     safeErrorCode: string | null;
+    lagSeconds: number | null;
   }>;
   latestRun: {
     id: string;
@@ -36,6 +38,11 @@ export interface DataSourceStatusView {
     recordsRejected: number;
     safeErrorCode: string | null;
   } | null;
+  freshness: {
+    lastEventAt: Date | null;
+    lastAcceptedAt: Date | null;
+    freshnessSeconds: number | null;
+  };
 }
 
 @Injectable()
@@ -60,6 +67,21 @@ export class GetDataSourceStatusUseCase {
         this.runRepo.latestForSource(organizationId, source.id),
       ]);
 
+      const now = Date.now();
+      const age = (d: Date | null | undefined) => d ? Math.max(0, Math.floor((now - new Date(d).getTime()) / 1000)) : null;
+      const lastEventAt = checkpoints.reduce<Date | null>((acc, c) => {
+        const v = c.last_event_at ?? null;
+        if (!v) return acc;
+        if (!acc) return v;
+        return new Date(v).getTime() > new Date(acc).getTime() ? v : acc;
+      }, null);
+      const lastAcceptedAt = checkpoints.reduce<Date | null>((acc, c) => {
+        const v = c.last_accepted_at ?? null;
+        if (!v) return acc;
+        if (!acc) return v;
+        return new Date(v).getTime() > new Date(acc).getTime() ? v : acc;
+      }, null);
+
       return ResponseBuilder.success({
         source: toSafeDataSourceView(source),
         connectors: connectors.map((c) => ({
@@ -67,6 +89,7 @@ export class GetDataSourceStatusUseCase {
           status: c.status,
           agent_version: c.agent_version,
           last_heartbeat_at: c.last_heartbeat_at ?? null,
+          heartbeat_age_seconds: age(c.last_heartbeat_at ?? null),
           revoked_at: c.revoked_at ?? null,
           created_at: c.created_at,
         })),
@@ -76,6 +99,7 @@ export class GetDataSourceStatusUseCase {
           lastEventAt: c.last_event_at ?? null,
           lastAcceptedAt: c.last_accepted_at ?? null,
           safeErrorCode: c.safe_error_code ?? null,
+          lagSeconds: age(c.last_event_at ?? null),
         })),
         latestRun: latestRun ? {
           id: latestRun.id,
@@ -87,6 +111,11 @@ export class GetDataSourceStatusUseCase {
           recordsRejected: latestRun.records_rejected,
           safeErrorCode: latestRun.safe_error_code ?? null,
         } : null,
+        freshness: {
+          lastEventAt,
+          lastAcceptedAt,
+          freshnessSeconds: age(lastAcceptedAt ?? lastEventAt),
+        },
       }, "Data source status retrieved");
     } catch (error) {
       this.logger.error("Get data source status failed", error);
