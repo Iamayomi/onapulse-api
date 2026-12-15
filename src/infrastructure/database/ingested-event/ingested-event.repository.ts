@@ -20,4 +20,14 @@ export class IngestedEventRepository extends TypeOrmBaseRepository<IngestedEvent
       .execute();
     return (res.identifiers?.length ?? 0) > 0 || (res.raw?.length ?? 0) > 0;
   }
+
+  async listForSource(orgId: string, dataSourceId: string, afterId?: string, limit = 500): Promise<IngestedEvent[]> {
+    const qb = this.repo.createQueryBuilder('e')
+      .where('e.organization_id = :orgId', { orgId })
+      .andWhere('e.data_source_id = :dataSourceId', { dataSourceId })
+      .orderBy('e.id', 'ASC')
+      .take(limit);
+    if (afterId) qb.andWhere('e.id > :afterId', { afterId });
+    return qb.getMany();
+  }
 }

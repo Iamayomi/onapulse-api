@@ -22,6 +22,7 @@ import { ListSyncDeadLettersUseCase } from "./use-cases/list-sync-dead-letters.u
 import { ResolveSyncDeadLetterUseCase } from "./use-cases/resolve-sync-dead-letter.usecase";
 import { ResetDataSourceSyncUseCase } from "./use-cases/reset-data-source-sync.usecase";
 import { ReplaySyncDeadLettersUseCase } from "./use-cases/replay-sync-dead-letters.usecase";
+import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.usecase";
 
 const useCases = [
   RegisterDataSourceUseCase,
@@ -45,6 +46,7 @@ const useCases = [
   ResolveSyncDeadLetterUseCase,
   ResetDataSourceSyncUseCase,
   ReplaySyncDeadLettersUseCase,
+  BackfillClickHouseUseCase,
 ];
 
 @Module({

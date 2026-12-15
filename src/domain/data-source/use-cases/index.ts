@@ -19,3 +19,4 @@ export * from "./list-sync-dead-letters.usecase";
 export * from "./resolve-sync-dead-letter.usecase";
 export * from "./reset-data-source-sync.usecase";
 export * from "./replay-sync-dead-letters.usecase";
+export * from "./backfill-clickhouse.usecase";
