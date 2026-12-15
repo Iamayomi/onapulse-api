@@ -16,6 +16,7 @@ import { ChangePasswordUseCase } from "./use-cases/change-password.usecase";
 import { VerifyEmailUseCase } from "./use-cases/verify-email.usecase";
 import { GoogleAuthUseCase } from "./use-cases/google-auth.usecase";
 import { GitHubAuthUseCase } from "./use-cases/github-auth.usecase";
+import { AppleAuthUseCase } from "./use-cases/apple-auth.usecase";
 import { ResendVerificationUseCase } from "./use-cases/resend-verification.usecase";
 import { AuthPolicy } from "./policies/auth.policy";
 
@@ -32,6 +33,7 @@ import { AuthPolicy } from "./policies/auth.policy";
     VerifyEmailUseCase,
     GoogleAuthUseCase,
     GitHubAuthUseCase,
+    AppleAuthUseCase,
     ResendVerificationUseCase,
     AuthSecurityService,
     PasswordUtils,
@@ -49,6 +51,7 @@ import { AuthPolicy } from "./policies/auth.policy";
     VerifyEmailUseCase,
     GoogleAuthUseCase,
     GitHubAuthUseCase,
+    AppleAuthUseCase,
     ResendVerificationUseCase,
     AuthPolicy,
   ],

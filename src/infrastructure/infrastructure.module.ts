@@ -5,6 +5,7 @@ import { CloudinaryModule } from "@/infrastructure/cloudinary/cloudinary.module"
 import { DatabaseModule } from "@/infrastructure/database/database.module";
 import { GitHubModule } from "@/infrastructure/github/github.module";
 import { GoogleModule } from "@/infrastructure/google/google.module";
+import { AppleModule } from "@/infrastructure/apple/apple.module";
 import { ResendModule } from "@/infrastructure/resend/resend.module";
 
 /**
@@ -19,6 +20,7 @@ import { ResendModule } from "@/infrastructure/resend/resend.module";
     CloudinaryModule,
     GoogleModule,
     GitHubModule,
+    AppleModule,
     ResendModule,
   ],
   exports: [
@@ -28,6 +30,7 @@ import { ResendModule } from "@/infrastructure/resend/resend.module";
     CloudinaryModule,
     GoogleModule,
     GitHubModule,
+    AppleModule,
     ResendModule,
   ],
 })

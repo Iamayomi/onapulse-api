@@ -194,6 +194,14 @@ export interface GitHubConfig {
 }
 
 /**
+ * Apple Sign In Configuration
+ */
+export interface AppleConfig {
+  /** Comma-separated list of accepted audiences (Service ID / Bundle ID). */
+  client_id: string;
+}
+
+/**
  * Resend Email Configuration
  */
 export interface ResendConfig {
@@ -223,6 +231,7 @@ export interface EnvironmentConfig {
   seeding: SeedingConfig;
   google: GoogleConfig;
   github: GitHubConfig;
+  apple: AppleConfig;
   resend: ResendConfig;
 }
 
