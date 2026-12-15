@@ -30,6 +30,7 @@ import { RotateDataSourceCredentialUseCase } from "@/domain/data-source/use-case
 import { DiscoverDataSourceSchemaUseCase } from "@/domain/data-source/use-cases/discover-data-source-schema.usecase";
 import { UpdateDataSourceSelectionUseCase } from "@/domain/data-source/use-cases/update-data-source-selection.usecase";
 import { GetDataSourceSelectionUseCase } from "@/domain/data-source/use-cases/get-data-source-selection.usecase";
+import { ListSyncDeadLettersUseCase } from "@/domain/data-source/use-cases/list-sync-dead-letters.usecase";
 import { DataSourceParamDto, OrgParamDto, RegisterDataSourceDto, RotateDataSourceCredentialDto, UpdateDataSourceSelectionDto } from "./dto/data-source.dto";
 
 type ReqWithId = { headers: Record<string, string | string[] | undefined> };
@@ -53,6 +54,7 @@ export class DataSourceController {
     private readonly discoverSchema: DiscoverDataSourceSchemaUseCase,
     private readonly updateSelection: UpdateDataSourceSelectionUseCase,
     private readonly getSelection: GetDataSourceSelectionUseCase,
+    private readonly listDeadLetters: ListSyncDeadLettersUseCase,
   ) {}
 
   @Post()

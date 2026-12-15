@@ -18,6 +18,7 @@ import { ConnectorHeartbeatUseCase } from "./use-cases/connector-heartbeat.useca
 import { GetConnectorWorkUseCase } from "./use-cases/get-connector-work.usecase";
 import { IngestConnectorBatchUseCase } from "./use-cases/ingest-connector-batch.usecase";
 import { ReportConnectorDiscoveryUseCase } from "./use-cases/report-connector-discovery.usecase";
+import { ListSyncDeadLettersUseCase } from "./use-cases/list-sync-dead-letters.usecase";
 
 const useCases = [
   RegisterDataSourceUseCase,
@@ -37,6 +38,7 @@ const useCases = [
   GetConnectorWorkUseCase,
   IngestConnectorBatchUseCase,
   ReportConnectorDiscoveryUseCase,
+  ListSyncDeadLettersUseCase,
 ];
 
 @Module({
