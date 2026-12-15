@@ -21,6 +21,7 @@ import { ReportConnectorDiscoveryUseCase } from "./use-cases/report-connector-di
 import { ListSyncDeadLettersUseCase } from "./use-cases/list-sync-dead-letters.usecase";
 import { ResolveSyncDeadLetterUseCase } from "./use-cases/resolve-sync-dead-letter.usecase";
 import { ResetDataSourceSyncUseCase } from "./use-cases/reset-data-source-sync.usecase";
+import { ReplaySyncDeadLettersUseCase } from "./use-cases/replay-sync-dead-letters.usecase";
 
 const useCases = [
   RegisterDataSourceUseCase,
@@ -43,6 +44,7 @@ const useCases = [
   ListSyncDeadLettersUseCase,
   ResolveSyncDeadLetterUseCase,
   ResetDataSourceSyncUseCase,
+  ReplaySyncDeadLettersUseCase,
 ];
 
 @Module({

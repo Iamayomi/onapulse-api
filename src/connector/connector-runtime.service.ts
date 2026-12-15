@@ -22,6 +22,7 @@ export class ConnectorRuntimeService implements OnModuleInit, OnModuleDestroy {
       this.logger.log("Connector runtime disabled (CONNECTOR_ENABLED=false)");
       return;
     }
+    this.cp.assertConfigured();
     this.logger.log(`Connector runtime starting for connector ${this.cp.getId()}`);
     await this.tick();
     const interval = Number(this.config.get<string>("CONNECTOR_POLL_MS") || 10000);

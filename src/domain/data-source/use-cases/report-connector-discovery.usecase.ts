@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { createHash } from "crypto";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { StructuredLogger } from "@/common/logging/structured-logger";
 import { ResponseBuilder } from "@/common/responses";
@@ -37,9 +38,11 @@ export class ReportConnectorDiscoveryUseCase {
 
       // Metadata only. Do not store sampled row values.
       const schema = Array.isArray(input.discoveredSchema) ? input.discoveredSchema.slice(0, 2000) : [];
+      const schemaHash = createHash("sha256").update(JSON.stringify(schema)).digest("hex");
       await this.selectionRepo.upsertForSource(connector.organization_id, source.id, {
         discovered_schema: schema as unknown[],
         last_discovered_at: new Date(),
+        schema_hash: schemaHash,
       });
 
       await this.audit.record({

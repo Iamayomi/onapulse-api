@@ -32,6 +32,10 @@ export class DataSourceSelection extends BaseEntity {
   @Column({ type: "int", default: 1 })
   config_version: number;
 
+  /** Hash of discovered schema metadata; used to detect source schema drift. */
+  @Column({ type: "varchar", length: 128, nullable: true })
+  schema_hash: string | null;
+
   @Column({ type: "timestamptz", nullable: true })
   last_discovered_at: Date | null;
 }

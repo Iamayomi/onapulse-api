@@ -7,6 +7,7 @@ import { ConnectorInstanceRepository } from "@/infrastructure/database/connector
 import { SyncCheckpointRepository } from "@/infrastructure/database/sync-checkpoint/sync-checkpoint.repository";
 import { SyncRunRepository } from "@/infrastructure/database/sync-run/sync-run.repository";
 import { SyncDeadLetterRepository } from "@/infrastructure/database/sync-dead-letter/sync-dead-letter.repository";
+import { DataSourceSelectionRepository } from "@/infrastructure/database/data-source-selection/data-source-selection.repository";
 import { toSafeDataSourceView } from "../data-source.mapper";
 import { DataSourceSafeView } from "../interface/data-source.interface";
 
@@ -45,6 +46,11 @@ export interface DataSourceStatusView {
     freshnessSeconds: number | null;
   };
   deadLetterCount: number;
+  schema: {
+    lastDiscoveredAt: Date | null;
+    schemaHash: string | null;
+    driftDetected: boolean;
+  };
 }
 
 @Injectable()
@@ -57,6 +63,7 @@ export class GetDataSourceStatusUseCase {
     private readonly checkpointRepo: SyncCheckpointRepository,
     private readonly runRepo: SyncRunRepository,
     private readonly deadLetterRepo: SyncDeadLetterRepository,
+    private readonly selectionRepo: DataSourceSelectionRepository,
   ) {}
 
   async execute(organizationId: string, dataSourceId: string): Promise<IApiResponse<DataSourceStatusView>> {
@@ -64,11 +71,12 @@ export class GetDataSourceStatusUseCase {
       const source = await this.dataSourceRepo.findByIdForOrg(dataSourceId, organizationId);
       if (!source) return ResponseBuilder.error(createNotFoundError("Data source", "id"));
 
-      const [connectors, checkpoints, latestRun, deadLetters] = await Promise.all([
+      const [connectors, checkpoints, latestRun, deadLetters, selection] = await Promise.all([
         this.connectorRepo.listForSource(organizationId, source.id),
         this.checkpointRepo.findForSource(organizationId, source.id),
         this.runRepo.latestForSource(organizationId, source.id),
         this.deadLetterRepo.listForSource(organizationId, source.id, 100),
+        this.selectionRepo.findForSource(organizationId, source.id),
       ]);
 
       const now = Date.now();
@@ -121,6 +129,11 @@ export class GetDataSourceStatusUseCase {
           freshnessSeconds: age(lastAcceptedAt ?? lastEventAt),
         },
         deadLetterCount: deadLetters.length,
+        schema: {
+          lastDiscoveredAt: selection?.last_discovered_at ?? null,
+          schemaHash: selection?.schema_hash ?? null,
+          driftDetected: !!(selection?.schema_hash && checkpoints.some((c: any) => c.schema_hash && c.schema_hash !== selection.schema_hash)),
+        },
       }, "Data source status retrieved");
     } catch (error) {
       this.logger.error("Get data source status failed", error);

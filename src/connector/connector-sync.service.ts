@@ -136,7 +136,7 @@ export class ConnectorSyncService {
       await this.cp.ingest({
         streamKey: `${t.schema}.${t.name}`,
         kind: "snapshot",
-        checkpoint: { table: `${t.schema}.${t.name}`, offset: events.length, at: new Date().toISOString(), engine },
+        checkpoint: { table: `${t.schema}.${t.name}`, offset: events.length, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
         events,
       });
     }
@@ -187,7 +187,7 @@ export class ConnectorSyncService {
         await this.cp.ingest({
           streamKey: `mongo:${db.databaseName}.${c.name}`,
           kind: "snapshot",
-          checkpoint: { collection: c.name, offset: events.length, at: new Date().toISOString() },
+          checkpoint: { collection: c.name, offset: events.length, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null },
           events,
         });
       }
@@ -209,7 +209,7 @@ export class ConnectorSyncService {
     let lastToken: any = cp.resumeToken;
     const flush = async () => {
       if (!batch.length) return;
-      await this.cp.ingest({ streamKey: "mongo:default", kind: "cdc", checkpoint: { resumeToken: lastToken, at: new Date().toISOString() }, events: batch });
+      await this.cp.ingest({ streamKey: "mongo:default", kind: "cdc", checkpoint: { resumeToken: lastToken, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null }, events: batch });
       batch = [];
     };
     const timer = setTimeout(async () => { try { await flush(); } catch {} try { await stream.close(); } catch {} }, 15000);
@@ -278,7 +278,7 @@ export class ConnectorSyncService {
       await this.cp.ingest({
         streamKey,
         kind: "cdc",
-        checkpoint: { table: streamKey, cursorColumn: cursor, cursorValue: maxCursor, at: new Date().toISOString(), engine },
+        checkpoint: { table: streamKey, cursorColumn: cursor, cursorValue: maxCursor, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
         events,
       });
     }

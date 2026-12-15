@@ -55,8 +55,9 @@ export class GetConnectorWorkUseCase {
             selectedTables: selection.selected_tables ?? [],
             sensitiveFields: selection.sensitive_fields ?? [],
             configVersion: selection.config_version ?? 1,
-          } : { selectedTables: [], sensitiveFields: [], configVersion: 1 },
-          checkpoints: checkpoints.map(c => ({ streamKey: c.stream_key, checkpoint: c.checkpoint, status: c.status, safeErrorCode: c.safe_error_code, lastAcceptedAt: c.last_accepted_at })),
+            schemaHash: selection.schema_hash ?? null,
+          } : { selectedTables: [], sensitiveFields: [], configVersion: 1, schemaHash: null },
+          checkpoints: checkpoints.map(c => ({ streamKey: c.stream_key, checkpoint: c.checkpoint, status: c.status, safeErrorCode: c.safe_error_code, lastAcceptedAt: c.last_accepted_at, schemaHash: (c as any).schema_hash ?? null })),
           instructions: {
             mode: source.status === "paused" ? "paused" : "sync",
             requiresSnapshot: checkpoints.length === 0,

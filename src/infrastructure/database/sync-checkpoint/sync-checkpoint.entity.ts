@@ -14,4 +14,5 @@ export class SyncCheckpoint extends BaseEntity {
   @Column({ type: "timestamptz", nullable: true }) last_event_at: Date | null;
   @Column({ type: "timestamptz", nullable: true }) last_accepted_at: Date | null;
   @Column({ type: "varchar", length: 64, nullable: true }) safe_error_code: string | null;
+  @Column({ type: "varchar", length: 128, nullable: true }) schema_hash: string | null;
 }

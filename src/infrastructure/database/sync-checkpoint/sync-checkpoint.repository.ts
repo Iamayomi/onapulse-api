@@ -22,7 +22,7 @@ export class SyncCheckpointRepository extends TypeOrmBaseRepository<SyncCheckpoi
     await this.repo.softDelete({ organization_id: orgId, data_source_id: dataSourceId } as any);
   }
 
-  async upsertCheckpoint(input: { orgId: string; dataSourceId: string; connectorId: string | null; streamKey: string; checkpoint: Record<string, unknown>; status: string; lastEventAt?: Date | null; safeErrorCode?: string | null; }): Promise<SyncCheckpoint> {
+  async upsertCheckpoint(input: { orgId: string; dataSourceId: string; connectorId: string | null; streamKey: string; checkpoint: Record<string, unknown>; status: string; lastEventAt?: Date | null; safeErrorCode?: string | null; schemaHash?: string | null; }): Promise<SyncCheckpoint> {
     const row = await this.getOrCreate(input.orgId, input.dataSourceId, input.streamKey);
     await this.repo.update({ id: row.id }, {
       connector_id: input.connectorId,
@@ -31,7 +31,8 @@ export class SyncCheckpointRepository extends TypeOrmBaseRepository<SyncCheckpoi
       last_event_at: input.lastEventAt ?? row.last_event_at,
       last_accepted_at: new Date(),
       safe_error_code: input.safeErrorCode ?? null,
-    });
+      schema_hash: input.schemaHash ?? (row as any).schema_hash ?? null,
+    } as any);
     return (await this.repo.findOne({ where: { id: row.id } })) as SyncCheckpoint;
   }
 }

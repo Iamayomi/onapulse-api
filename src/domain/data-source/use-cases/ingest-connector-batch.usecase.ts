@@ -49,14 +49,38 @@ export class IngestConnectorBatchUseCase {
       if (!safeEqualHex(ref, connector.credential_ref)) {
         return ResponseBuilder.error({ code: "CONNECTOR_UNAUTHORIZED", type: "AUTHENTICATION", message: "Connector not authorized", timestamp: new Date() } as any);
       }
+      return this.ingestForSource({
+        organizationId: connector.organization_id,
+        dataSourceId: connector.data_source_id,
+        connectorId: connector.id,
+        streamKey: input.streamKey,
+        kind: input.kind,
+        checkpoint: input.checkpoint,
+        events: input.events,
+      });
+    } catch (error) {
+      this.logger.error("Ingest connector batch failed", error);
+      return ResponseBuilder.internalError("Failed to ingest batch");
+    }
+  }
 
-      const source = await this.dataSourceRepo.findByIdForOrg(connector.data_source_id, connector.organization_id);
+  async ingestForSource(input: {
+    organizationId: string;
+    dataSourceId: string;
+    connectorId?: string | null;
+    streamKey?: string;
+    kind?: "snapshot" | "cdc" | "discovery";
+    checkpoint?: Record<string, unknown>;
+    events?: InEvent[];
+  }): Promise<IApiResponse<{ accepted: number; duplicates: number; rejected: number; checkpointStatus: string }>> {
+    try {
+      const source = await this.dataSourceRepo.findByIdForOrg(input.dataSourceId, input.organizationId);
       if (!source) return ResponseBuilder.error({ code: "NOT_FOUND", type: "NOT_FOUND", message: "Source not found", timestamp: new Date() } as any);
       if (source.status === "paused" || source.status === "deleting") {
         return ResponseBuilder.error({ code: "SOURCE_NOT_ACTIVE", type: "INVALID_OPERATION", message: "Data source is not active", timestamp: new Date() } as any);
       }
 
-      const selection = await this.selectionRepo.findForSource(connector.organization_id, source.id);
+      const selection = await this.selectionRepo.findForSource(input.organizationId, source.id);
       const selectedTableDefs = ((selection?.selected_tables as any[]) ?? []).map((t: any) => ({
         name: String(t?.name ?? t?.table ?? ""),
         columns: Array.isArray(t?.columns) ? t.columns.map((c: any) => String(c?.name ?? c).trim()).filter(Boolean) : [],
@@ -71,9 +95,9 @@ export class IngestConnectorBatchUseCase {
       const schemaVersion = `v${Number(selection?.config_version ?? 1)}`;
 
       const run = await this.runRepo.createRun({
-        organization_id: connector.organization_id,
+        organization_id: input.organizationId,
         data_source_id: source.id,
-        connector_id: connector.id,
+        connector_id: input.connectorId ?? null,
         kind: input.kind ?? "cdc",
         status: "running",
         started_at: new Date(),
@@ -91,14 +115,15 @@ export class IngestConnectorBatchUseCase {
           if (!ev?.eventId || typeof ev.eventId !== "string") {
             rejected++;
             await this.deadLetterRepo.record({
-              organization_id: connector.organization_id,
+              organization_id: input.organizationId,
               data_source_id: source.id,
-              connector_id: connector.id,
+              connector_id: input.connectorId ?? null,
               stream_key: input.streamKey ?? "default",
-              event_id: ev?.eventId ?? null,
+              event_id: (ev as any)?.eventId ?? null,
               reason: "invalid_event_id",
               safe_error_code: "INVALID_EVENT",
-              payload: { table: ev?.table ?? null },
+              payload: { table: (ev as any)?.table ?? null },
+              raw_event: ev as any,
             } as any);
             continue;
           }
@@ -118,7 +143,7 @@ export class IngestConnectorBatchUseCase {
           const acceptedAt = new Date();
 
           const inserted = await this.eventRepo.insertIfNew({
-            organization_id: connector.organization_id,
+            organization_id: input.organizationId,
             data_source_id: source.id,
             event_id: ev.eventId,
             table_name: ev.table ?? null,
@@ -135,7 +160,7 @@ export class IngestConnectorBatchUseCase {
             const recordKey = this.recordKey(ev, payload);
             const isDelete = String(ev.op ?? "").toLowerCase() === "delete";
             await this.currentStateRepo.upsertState({
-              organization_id: connector.organization_id,
+              organization_id: input.organizationId,
               data_source_id: source.id,
               table_name: ev.table ?? "unknown",
               record_key: recordKey,
@@ -147,7 +172,7 @@ export class IngestConnectorBatchUseCase {
             } as any);
 
             chEvents.push({
-              organization_id: connector.organization_id,
+              organization_id: input.organizationId,
               data_source_id: source.id,
               event_id: ev.eventId,
               table_name: ev.table ?? "",
@@ -159,7 +184,7 @@ export class IngestConnectorBatchUseCase {
               mapped_payload_json: JSON.stringify(mapped),
             });
             chStates.push({
-              organization_id: connector.organization_id,
+              organization_id: input.organizationId,
               data_source_id: source.id,
               table_name: ev.table ?? "unknown",
               record_key: recordKey,
@@ -175,14 +200,15 @@ export class IngestConnectorBatchUseCase {
         } catch (e) {
           rejected++;
           await this.deadLetterRepo.record({
-            organization_id: connector.organization_id,
+            organization_id: input.organizationId,
             data_source_id: source.id,
-            connector_id: connector.id,
+            connector_id: input.connectorId ?? null,
             stream_key: input.streamKey ?? "default",
             event_id: (ev as any)?.eventId ?? null,
             reason: "processing_error",
             safe_error_code: "INGEST_EVENT_FAILED",
-            payload: { table: (ev as any)?.table ?? null },
+            payload: { table: (ev as any)?.table ?? null, message: e instanceof Error ? e.message.slice(0, 200) : String(e).slice(0, 200) },
+            raw_event: ev as any,
           } as any).catch(() => undefined);
         }
       }
@@ -193,14 +219,20 @@ export class IngestConnectorBatchUseCase {
 
       const checkpointStatus = "healthy";
       await this.checkpointRepo.upsertCheckpoint({
-        orgId: connector.organization_id,
+        orgId: input.organizationId,
         dataSourceId: source.id,
-        connectorId: connector.id,
+        connectorId: (input.connectorId ?? null),
         streamKey: input.streamKey ?? "default",
-        checkpoint: input.checkpoint ?? {},
+        checkpoint: {
+          ...(input.checkpoint ?? {}),
+          schemaVersion,
+          schemaHash: selection?.schema_hash ?? null,
+          lastBatchAt: new Date().toISOString(),
+        },
         status: checkpointStatus,
         lastEventAt: new Date(),
         safeErrorCode: null,
+        schemaHash: selection?.schema_hash ?? null,
       });
 
       await this.runRepo.finish(run.id, { status: "completed", records_in: (input.events ?? []).length, records_accepted: accepted, records_rejected: rejected, details: { duplicates } } as any);

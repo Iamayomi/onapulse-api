@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { Client } from 'pg';
 import { DataSourceEngine, DataSourceErrorCode } from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
@@ -118,9 +119,11 @@ export class DiscoverDataSourceSchemaUseCase {
     }
 
     const lastDiscoveredAt = new Date();
+    const schemaHash = createHash("sha256").update(JSON.stringify(tables)).digest("hex");
     await this.selectionRepo.upsertForSource(input.organizationId, source.id, {
       discovered_schema: tables as unknown[],
       last_discovered_at: lastDiscoveredAt,
+      schema_hash: schemaHash,
     });
 
     await this.audit.record({

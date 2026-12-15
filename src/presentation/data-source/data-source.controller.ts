@@ -33,6 +33,7 @@ import { GetDataSourceSelectionUseCase } from "@/domain/data-source/use-cases/ge
 import { ListSyncDeadLettersUseCase } from "@/domain/data-source/use-cases/list-sync-dead-letters.usecase";
 import { ResolveSyncDeadLetterUseCase } from "@/domain/data-source/use-cases/resolve-sync-dead-letter.usecase";
 import { ResetDataSourceSyncUseCase } from "@/domain/data-source/use-cases/reset-data-source-sync.usecase";
+import { ReplaySyncDeadLettersUseCase } from "@/domain/data-source/use-cases/replay-sync-dead-letters.usecase";
 import { DataSourceParamDto, OrgParamDto, RegisterDataSourceDto, RotateDataSourceCredentialDto, UpdateDataSourceSelectionDto } from "./dto/data-source.dto";
 
 type ReqWithId = { headers: Record<string, string | string[] | undefined> };
@@ -59,6 +60,7 @@ export class DataSourceController {
     private readonly listDeadLetters: ListSyncDeadLettersUseCase,
     private readonly resolveDeadLetter: ResolveSyncDeadLetterUseCase,
     private readonly resetSync: ResetDataSourceSyncUseCase,
+    private readonly replayDeadLetters: ReplaySyncDeadLettersUseCase,
   ) {}
 
   @Post()
