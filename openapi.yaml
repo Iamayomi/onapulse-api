@@ -365,6 +365,89 @@ paths:
       summary: Login or sign up with GitHub
       tags:
         - Auth
+  /api/v1/auth/apple:
+    post:
+      description: |2-
+
+            **Apple Sign In (login + auto-signup)**
+
+            Authenticates a user via a Sign in with Apple identity token. Identity is keyed
+            by Apple's stable subject (`sub`), not by email (Apple may relay/private-email
+            and only provides email on first consent).
+
+            **Process:**
+            1. Client completes Sign in with Apple and sends the `id_token`
+            2. Backend verifies the token (Apple JWKS, iss/aud) and reads `sub` + verified email
+            3. If an Apple identity is already linked (by `sub`) -> sign in
+            4. Else if a local account exists for the verified email -> link identity and sign in
+            5. Else (verified email, no account) -> auto-create the account and sign in
+
+            **Safety:** an unverified Apple email is never trusted for linking or signup.
+            
+      operationId: AuthController_appleAuth
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppleAuthDto'
+      responses:
+        '200':
+          description: Apple authentication successful
+        '400':
+          description: Invalid Apple token
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Login or sign up with Apple
+      tags:
+        - Auth
   /api/v1/auth/refresh:
     post:
       description: |2-
@@ -2064,6 +2147,23 @@ components:
           description: Human-friendly device name shown in security alerts.
       required:
         - code
+    AppleAuthDto:
+      type: object
+      properties:
+        id_token:
+          type: string
+          description: >-
+            Apple identity token (JWT) obtained from Sign in with Apple on the
+            client
+          example: eyJraWQiOiJ...
+        device_id:
+          type: string
+          description: Stable client-generated device identifier (persisted on the client).
+        device_name:
+          type: string
+          description: Human-friendly device name shown in security alerts.
+      required:
+        - id_token
     RefreshTokenDto:
       type: object
       properties:

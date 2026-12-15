@@ -24,6 +24,7 @@ import { ChangePasswordUseCase } from "@/domain/auth/use-cases/change-password.u
 import { VerifyEmailUseCase } from "@/domain/auth/use-cases/verify-email.usecase";
 import { GoogleAuthUseCase } from "@/domain/auth/use-cases/google-auth.usecase";
 import { GitHubAuthUseCase } from "@/domain/auth/use-cases/github-auth.usecase";
+import { AppleAuthUseCase } from "@/domain/auth/use-cases/apple-auth.usecase";
 import { ResendVerificationUseCase } from "@/domain/auth/use-cases/resend-verification.usecase";
 import { BearerTokenGuard } from "@/infrastructure/auth/guards/bearer-token.guard";
 import { Public, HttpUserId } from "@/common/decorators/auth.decorator";
@@ -38,6 +39,7 @@ import {
   VerifyEmailDto,
   GoogleAuthDto,
   GitHubAuthDto,
+  AppleAuthDto,
   ResendVerificationDto,
 } from "./dto";
 
@@ -55,6 +57,7 @@ export class AuthController {
     private readonly verifyEmailUseCase: VerifyEmailUseCase,
     private readonly googleAuthUseCase: GoogleAuthUseCase,
     private readonly githubAuthUseCase: GitHubAuthUseCase,
+    private readonly appleAuthUseCase: AppleAuthUseCase,
     private readonly resendVerificationUseCase: ResendVerificationUseCase,
   ) {}
 
@@ -242,6 +245,45 @@ export class AuthController {
   async githubAuth(@Body() dto: GitHubAuthDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
     const ua = req.headers["user-agent"];
     return this.githubAuthUseCase.execute(dto, {
+      ip_address: req.ip,
+      device_info: Array.isArray(ua) ? ua[0] : ua,
+      device_id: dto.device_id,
+      device_name: dto.device_name,
+    });
+  }
+
+  // =====================================
+  // APPLE OAUTH
+  // =====================================
+
+  @Public()
+  @Post("apple")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Login or sign up with Apple",
+    description: `
+    **Apple Sign In (login + auto-signup)**
+
+    Authenticates a user via a Sign in with Apple identity token. Identity is keyed
+    by Apple's stable subject (\`sub\`), not by email (Apple may relay/private-email
+    and only provides email on first consent).
+
+    **Process:**
+    1. Client completes Sign in with Apple and sends the \`id_token\`
+    2. Backend verifies the token (Apple JWKS, iss/aud) and reads \`sub\` + verified email
+    3. If an Apple identity is already linked (by \`sub\`) -> sign in
+    4. Else if a local account exists for the verified email -> link identity and sign in
+    5. Else (verified email, no account) -> auto-create the account and sign in
+
+    **Safety:** an unverified Apple email is never trusted for linking or signup.
+    `,
+  })
+  @ApiBody({ type: AppleAuthDto })
+  @ApiResponse({ status: HttpStatus.OK, description: "Apple authentication successful" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid Apple token" })
+  async appleAuth(@Body() dto: AppleAuthDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
+    const ua = req.headers["user-agent"];
+    return this.appleAuthUseCase.execute(dto, {
       ip_address: req.ip,
       device_info: Array.isArray(ua) ? ua[0] : ua,
       device_id: dto.device_id,

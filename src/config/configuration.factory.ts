@@ -1,5 +1,6 @@
 import {
   AppConfig,
+  AppleConfig,
   CacheConfig,
   CloudinaryConfig,
   DatabaseConfig,
@@ -260,6 +261,11 @@ export const configurationFactory = (): EnvironmentConfig => {
     client_secret: process.env.GITHUB_CLIENT_SECRET || "",
   };
 
+  // Apple Sign In Configuration (comma-separated Service ID / Bundle IDs)
+  const apple: AppleConfig = {
+    client_id: process.env.APPLE_CLIENT_ID || "",
+  };
+
   // Monitoring Configuration (optional)
   const monitoring: MonitoringConfig | undefined = parseBoolean(
     process.env.METRICS_ENABLED,
@@ -296,6 +302,7 @@ export const configurationFactory = (): EnvironmentConfig => {
     seeding,
     google,
     github,
+    apple,
     resend,
   };
 

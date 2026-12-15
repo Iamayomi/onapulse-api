@@ -467,6 +467,115 @@
         ]
       }
     },
+    "/api/v1/auth/apple": {
+      "post": {
+        "description": "\n    **Apple Sign In (login + auto-signup)**\n\n    Authenticates a user via a Sign in with Apple identity token. Identity is keyed\n    by Apple's stable subject (`sub`), not by email (Apple may relay/private-email\n    and only provides email on first consent).\n\n    **Process:**\n    1. Client completes Sign in with Apple and sends the `id_token`\n    2. Backend verifies the token (Apple JWKS, iss/aud) and reads `sub` + verified email\n    3. If an Apple identity is already linked (by `sub`) -> sign in\n    4. Else if a local account exists for the verified email -> link identity and sign in\n    5. Else (verified email, no account) -> auto-create the account and sign in\n\n    **Safety:** an unverified Apple email is never trusted for linking or signup.\n    ",
+        "operationId": "AuthController_appleAuth",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppleAuthDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Apple authentication successful"
+          },
+          "400": {
+            "description": "Invalid Apple token"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Login or sign up with Apple",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/api/v1/auth/refresh": {
       "post": {
         "description": "\n    **Token Refresh Flow**\n\n    Exchange a valid refresh token for new access + refresh tokens.\n\n    **Process:**\n    1. Validates refresh token signature and expiry\n    2. Blacklists the old refresh token (one-time use)\n    3. Generates new access + refresh token pair\n    4. Updates session mapping\n\n    **Security:**\n    - Refresh tokens are single-use (old token is blacklisted)\n    - New refresh token issued with each refresh\n    - Session remains active\n\n    **Frontend Usage:**\n    1. Call this endpoint when `access_token` expires (401 response)\n    2. Store new tokens securely\n    3. Retry the original failed request\n\n    **Error Handling:**\n    - `400`: Validation errors\n    - `401`: Invalid or expired refresh token\n    - `500`: Internal server error\n    ",
@@ -2739,6 +2848,27 @@
         },
         "required": [
           "code"
+        ]
+      },
+      "AppleAuthDto": {
+        "type": "object",
+        "properties": {
+          "id_token": {
+            "type": "string",
+            "description": "Apple identity token (JWT) obtained from Sign in with Apple on the client",
+            "example": "eyJraWQiOiJ..."
+          },
+          "device_id": {
+            "type": "string",
+            "description": "Stable client-generated device identifier (persisted on the client)."
+          },
+          "device_name": {
+            "type": "string",
+            "description": "Human-friendly device name shown in security alerts."
+          }
+        },
+        "required": [
+          "id_token"
         ]
       },
       "RefreshTokenDto": {

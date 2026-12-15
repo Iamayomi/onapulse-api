@@ -6,6 +6,7 @@ import { User } from "../user/user.entity";
 export enum AuthProvider {
   GOOGLE = "google",
   GITHUB = "github",
+  APPLE = "apple",
 }
 
 /**
