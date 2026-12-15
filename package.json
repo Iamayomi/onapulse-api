@@ -20,6 +20,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:unit": "jest --config ./test/unit/jest-unit.json",
     "docs:serve": "swagger-ui-serve docs/openapi.json",
+    "connector:agent": "node --env-file .env --import tsx src/connector-agent/main.ts",
     "seed:super-admin": "node --env-file .env --import tsx scripts/seed-super-admin.ts",
     "seed": "node -r ts-node/register/transpile-only -r tsconfig-paths/register scripts/seed.ts",
     "migrate": "./scripts/migrate-database.sh",
@@ -76,15 +77,21 @@
       "json",
       "ts"
     ],
-    "rootDir": "src",
+    "rootDir": ".",
+    "roots": [
+      "<rootDir>/test"
+    ],
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
+    "moduleNameMapper": {
+      "^@/(.*)$": "<rootDir>/src/$1"
+    },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "src/**/*.(t|j)s"
     ],
-    "coverageDirectory": "../coverage",
+    "coverageDirectory": "coverage",
     "testEnvironment": "node"
   }
 }

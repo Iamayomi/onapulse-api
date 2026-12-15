@@ -1,0 +1,196 @@
+import { Injectable } from "@nestjs/common";
+import { IApiResponse } from "@/common/interface/response.interface";
+import { StructuredLogger } from "@/common/logging/structured-logger";
+import { ResponseBuilder } from "@/common/responses";
+import { hashConnectorCredential, safeEqualHex } from "@/common/utils/connector-auth.util";
+import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { ConnectorInstanceRepository } from "@/infrastructure/database/connector-instance/connector-instance.repository";
+import { DataSourceRepository } from "@/infrastructure/database/data-source/data-source.repository";
+import { DataSourceSelectionRepository } from "@/infrastructure/database/data-source-selection/data-source-selection.repository";
+import { SyncCheckpointRepository } from "@/infrastructure/database/sync-checkpoint/sync-checkpoint.repository";
+import { SyncRunRepository } from "@/infrastructure/database/sync-run/sync-run.repository";
+import { IngestedEventRepository } from "@/infrastructure/database/ingested-event/ingested-event.repository";
+import { CurrentStateRecordRepository } from "@/infrastructure/database/current-state/current-state-record.repository";
+
+type InEvent = { eventId: string; table?: string; op?: string; payload?: Record<string, unknown>; eventTime?: string };
+
+@Injectable()
+export class IngestConnectorBatchUseCase {
+  private readonly logger = new StructuredLogger(IngestConnectorBatchUseCase.name);
+  constructor(
+    private readonly connectorRepo: ConnectorInstanceRepository,
+    private readonly dataSourceRepo: DataSourceRepository,
+    private readonly selectionRepo: DataSourceSelectionRepository,
+    private readonly checkpointRepo: SyncCheckpointRepository,
+    private readonly runRepo: SyncRunRepository,
+    private readonly eventRepo: IngestedEventRepository,
+    private readonly currentStateRepo: CurrentStateRecordRepository,
+    private readonly audit: RecordAuditEventService,
+  ) {}
+
+  async execute(input: {
+    connectorId: string;
+    connectorCredential: string;
+    streamKey?: string;
+    kind?: "snapshot" | "cdc" | "discovery";
+    checkpoint?: Record<string, unknown>;
+    events?: InEvent[];
+  }): Promise<IApiResponse<{ accepted: number; duplicates: number; rejected: number; checkpointStatus: string }>> {
+    try {
+      const connector = await this.connectorRepo.findById(input.connectorId);
+      if (!connector || !connector.credential_ref || connector.revoked_at) {
+        return ResponseBuilder.error({ code: "CONNECTOR_UNAUTHORIZED", type: "AUTHENTICATION", message: "Connector not authorized", timestamp: new Date() } as any);
+      }
+      const ref = hashConnectorCredential(input.connectorCredential || "");
+      if (!safeEqualHex(ref, connector.credential_ref)) {
+        return ResponseBuilder.error({ code: "CONNECTOR_UNAUTHORIZED", type: "AUTHENTICATION", message: "Connector not authorized", timestamp: new Date() } as any);
+      }
+
+      const source = await this.dataSourceRepo.findByIdForOrg(connector.data_source_id, connector.organization_id);
+      if (!source) return ResponseBuilder.error({ code: "NOT_FOUND", type: "NOT_FOUND", message: "Source not found", timestamp: new Date() } as any);
+      if (source.status === "paused" || source.status === "deleting") {
+        return ResponseBuilder.error({ code: "SOURCE_NOT_ACTIVE", type: "INVALID_OPERATION", message: "Data source is not active", timestamp: new Date() } as any);
+      }
+
+      const selection = await this.selectionRepo.findForSource(connector.organization_id, source.id);
+      const selectedTableList = ((selection?.selected_tables as any[]) ?? []).map((t: any) => String(t?.name ?? t?.table ?? "")).filter(Boolean);
+      const selectedTables = new Set(selectedTableList);
+      // Default deny: no customer data replication until a selection is confirmed.
+      const enforceSelection = true;
+      const sensitiveRules: Array<{ table: string; field: string; action: "exclude" | "mask" }> = ((selection?.sensitive_fields as any[]) ?? []).map((r: any) => ({ table: String(r.table ?? r.tableName ?? ""), field: String(r.field ?? r.column ?? ""), action: r.action === "mask" ? "mask" : "exclude" }));
+
+      const run = await this.runRepo.createRun({
+        organization_id: connector.organization_id,
+        data_source_id: source.id,
+        connector_id: connector.id,
+        kind: input.kind ?? "cdc",
+        status: "running",
+        started_at: new Date(),
+        records_in: (input.events ?? []).length,
+      } as any);
+
+      let accepted = 0;
+      let duplicates = 0;
+      let rejected = 0;
+
+      for (const ev of input.events ?? []) {
+        if (!ev?.eventId || typeof ev.eventId !== "string") { rejected++; continue; }
+        // Enforce stored selection: default no replication until confirmed.
+        if (enforceSelection) {
+          if (selectedTables.size === 0) { rejected++; continue; }
+          if (ev.table && !selectedTables.has(ev.table)) { rejected++; continue; }
+        }
+
+        const payload = this.applySensitiveRules(ev.table, (ev.payload ?? {}) as Record<string, unknown>, sensitiveRules);
+        const mapped = this.mapPayload(payload);
+        const sourceEventTime = ev.eventTime ? new Date(ev.eventTime) : null;
+
+        const inserted = await this.eventRepo.insertIfNew({
+          organization_id: connector.organization_id,
+          data_source_id: source.id,
+          event_id: ev.eventId,
+          table_name: ev.table ?? null,
+          op: ev.op ?? null,
+          payload,
+          mapped_payload: mapped,
+          schema_version: "v1",
+          source_event_time: sourceEventTime && !Number.isNaN(sourceEventTime.getTime()) ? sourceEventTime : null,
+          accepted_at: new Date(),
+        } as any);
+
+        if (inserted) {
+          accepted++;
+          const recordKey = this.recordKey(ev, payload);
+          const isDelete = String(ev.op ?? "").toLowerCase() === "delete";
+          await this.currentStateRepo.upsertState({
+            organization_id: connector.organization_id,
+            data_source_id: source.id,
+            table_name: ev.table ?? "unknown",
+            record_key: recordKey,
+            schema_version: "v1",
+            payload: isDelete ? {} : mapped,
+            source_event_time: sourceEventTime && !Number.isNaN(sourceEventTime.getTime()) ? sourceEventTime : null,
+            last_event_id: ev.eventId,
+            is_deleted: isDelete,
+          } as any);
+        } else {
+          duplicates++;
+        }
+      }
+
+      const checkpointStatus = "healthy";
+      await this.checkpointRepo.upsertCheckpoint({
+        orgId: connector.organization_id,
+        dataSourceId: source.id,
+        connectorId: connector.id,
+        streamKey: input.streamKey ?? "default",
+        checkpoint: input.checkpoint ?? {},
+        status: checkpointStatus,
+        lastEventAt: new Date(),
+        safeErrorCode: null,
+      });
+
+      await this.runRepo.finish(run.id, { status: "completed", records_in: (input.events ?? []).length, records_accepted: accepted, records_rejected: rejected, details: { duplicates } } as any);
+
+      return ResponseBuilder.success({ accepted, duplicates, rejected, checkpointStatus }, "Batch ingested");
+    } catch (error) {
+      this.logger.error("Ingest connector batch failed", error);
+      return ResponseBuilder.internalError("Failed to ingest batch");
+    }
+  }
+
+  private applySensitiveRules(table: string | undefined, payload: Record<string, unknown>, rules: Array<{ table: string; field: string; action: "exclude" | "mask" }>): Record<string, unknown> {
+    if (!table || !payload || typeof payload !== "object") return payload ?? {};
+    const out: Record<string, unknown> = { ...payload };
+    for (const r of rules) {
+      if (r.table !== table) continue;
+      if (!(r.field in out)) continue;
+      if (r.action === "exclude") delete out[r.field];
+      else out[r.field] = "[MASKED]";
+    }
+    return out;
+  }
+
+  // Minimal normalized type mapping (schema-versioned). Full ClickHouse model mapping is a follow-up.
+  private mapPayload(payload: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(payload ?? {})) {
+      out[k] = this.mapValue(v);
+    }
+    return out;
+  }
+
+  private recordKey(ev: InEvent, payload: Record<string, unknown>): string {
+    const p = payload ?? {};
+    const candidate =
+      (p["id"] ?? p["_id"] ?? p["ID"] ?? p["uuid"] ?? (p["documentKey"] as any)?.["_id"]);
+    if (candidate !== undefined && candidate !== null && String(candidate) !== "") {
+      return String(typeof candidate === "object" ? JSON.stringify(candidate) : candidate).slice(0, 512);
+    }
+    // Fallback: stable hash of payload for snapshot rows without an id.
+    const base = JSON.stringify(p);
+    let h = 0;
+    for (let i = 0; i < base.length; i++) h = ((h << 5) - h + base.charCodeAt(i)) | 0;
+    return `${ev.table ?? "row"}:${(h >>> 0).toString(16)}`;
+  }
+
+  private mapValue(v: unknown): unknown {
+    if (v === null || v === undefined) return null;
+    if (v instanceof Date) return v.toISOString();
+    if (typeof v === "bigint") return v.toString();
+    if (Buffer.isBuffer(v)) return { __type: "bytes", base64: v.toString("base64") };
+    if (Array.isArray(v)) return v.map((x) => this.mapValue(x));
+    if (typeof v === "object") {
+      const obj = v as Record<string, unknown>;
+      // Common Mongo/BSON-ish shapes when serialized
+      if (obj._bsontype === "ObjectId" && typeof (obj as any).toString === "function") return String(obj);
+      if (obj.$date) return new Date(String(obj.$date)).toISOString();
+      if (obj.$numberDecimal) return String(obj.$numberDecimal);
+      const nested: Record<string, unknown> = {};
+      for (const [k, vv] of Object.entries(obj)) nested[k] = this.mapValue(vv);
+      return nested;
+    }
+    if (typeof v === "number" && !Number.isFinite(v)) return null;
+    return v;
+  }
+}

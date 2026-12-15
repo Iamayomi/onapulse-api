@@ -5,4 +5,12 @@ export enum Collections {
   ORGANIZATIONS = "organizations",
   ORGANIZATION_MEMBERSHIPS = "organization_memberships",
   AUDIT_EVENTS = "audit_events",
+  DATA_SOURCES = "data_sources",
+  CONNECTOR_INSTANCES = "connector_instances",
+  SOURCE_CREDENTIALS = "source_credentials",
+  DATA_SOURCE_SELECTIONS = "data_source_selections",
+  SYNC_CHECKPOINTS = "sync_checkpoints",
+  SYNC_RUNS = "sync_runs",
+  INGESTED_EVENTS = "ingested_events",
+  CURRENT_STATE_RECORDS = "current_state_records",
 }

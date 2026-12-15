@@ -1,4 +1,6 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
+import { DataSource } from "typeorm";
+import { OrganizationMembership as OrganizationMembershipEntity } from "@/infrastructure/database/organization-membership/organization-membership.entity";
 import { MembershipRole } from "@/common";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { StructuredLogger } from "@/common/logging/structured-logger";
@@ -31,6 +33,7 @@ export class UpdateOrganizationMemberRoleUseCase {
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly policy: OrganizationPolicy,
     private readonly audit: RecordAuditEventService,
+    @Inject(DataSource) private readonly dataSource: DataSource,
   ) {}
 
   async execute(
@@ -86,30 +89,51 @@ export class UpdateOrganizationMemberRoleUseCase {
         );
       }
 
-      if (target.isOwner) {
-        const owners = await this.membershipRepo.countActiveOwners(
-          input.organizationId,
-        );
-        if (owners <= 1) {
+      // Atomic owner-invariant check + role change.
+      const result = await this.dataSource.transaction(async (manager) => {
+        const repo = manager.getRepository(OrganizationMembershipEntity);
+        const row = await repo.findOne({
+          where: { organization_id: input.organizationId, user_id: input.memberUserId },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!row || row.status !== "active") {
+          return { ok: false as const, reason: "not_found" as const };
+        }
+        if (row.role === "owner" && input.role !== MembershipRole.OWNER) {
+          const owners = await repo
+            .createQueryBuilder("m")
+            .setLock("pessimistic_write")
+            .where("m.organization_id = :orgId", { orgId: input.organizationId })
+            .andWhere("m.role = :role", { role: "owner" })
+            .andWhere("m.status = :status", { status: "active" })
+            .getCount();
+          if (owners <= 1) {
+            return { ok: false as const, reason: "last_owner" as const };
+          }
+        }
+        row.role = input.role;
+        const saved = await repo.save(row);
+        return { ok: true as const, row: saved };
+      });
+
+      if (!result.ok) {
+        if (result.reason === "last_owner") {
           return ResponseBuilder.error(
-            createConflictError(
-              "An organization must keep at least one owner",
-            ),
+            createConflictError("An organization must keep at least one owner"),
           );
         }
+        return ResponseBuilder.error(createNotFoundError("Membership", "userId"));
       }
 
-      const updated = await this.membershipRepo.updateRole(
-        input.organizationId,
-        input.memberUserId,
-        input.role,
-      );
-
-      if (!updated) {
-        return ResponseBuilder.error(
-          createNotFoundError("Membership", "userId"),
-        );
-      }
+      const updated = (await import("../entities/organization-membership.entity")).OrganizationMembership.fromPersistence({
+        id: result.row.id,
+        organization_id: result.row.organization_id,
+        user_id: result.row.user_id,
+        role: result.row.role as MembershipRole,
+        status: result.row.status as any,
+        created_at: result.row.created_at,
+        updated_at: result.row.updated_at,
+      });
 
       await this.audit.record({
         organization_id: input.organizationId,

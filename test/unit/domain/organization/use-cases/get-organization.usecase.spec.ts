@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MembershipRole, MembershipStatus, OrganizationStatus } from "@/common";
 import { OrganizationRepository } from "@/infrastructure/database/organization/organization.repository";
 import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
-import { Organization } from "../entities/organization.entity";
-import { OrganizationMembership } from "../entities/organization-membership.entity";
-import { GetOrganizationUseCase } from "./get-organization.usecase";
+import { Organization } from "@/domain/organization/entities/organization.entity";
+import { OrganizationMembership } from "@/domain/organization/entities/organization-membership.entity";
+import { GetOrganizationUseCase } from "@/domain/organization/use-cases/get-organization.usecase";
 
 const buildOrganization = () =>
   Organization.fromPersistence({
