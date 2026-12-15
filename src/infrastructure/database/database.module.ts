@@ -19,6 +19,7 @@ import { DataSourceSelection } from './data-source-selection/data-source-selecti
 import { SyncCheckpoint } from './sync-checkpoint/sync-checkpoint.entity';
 import { SyncRun } from './sync-run/sync-run.entity';
 import { IngestedEvent } from './ingested-event/ingested-event.entity';
+import { CurrentStateRecord } from './current-state/current-state-record.entity';
 import { UserRepository } from './user/user.repository';
 import { UserIdentityRepository } from './user-identity/user-identity.repository';
 import { OrganizationRepository } from './organization/organization.repository';
@@ -32,6 +33,7 @@ import { DataSourceSelectionRepository } from './data-source-selection/data-sour
 import { SyncCheckpointRepository } from './sync-checkpoint/sync-checkpoint.repository';
 import { SyncRunRepository } from './sync-run/sync-run.repository';
 import { IngestedEventRepository } from './ingested-event/ingested-event.repository';
+import { CurrentStateRecordRepository } from './current-state/current-state-record.repository';
 
 export class DatabaseConnectionLogger implements OnModuleInit {
   private readonly logger = new StructuredLogger('DatabaseModule');
@@ -67,6 +69,7 @@ const entities = [
   SyncCheckpoint,
   SyncRun,
   IngestedEvent,
+  CurrentStateRecord,
 ];
 
 @Global()
@@ -95,6 +98,7 @@ const entities = [
     SyncCheckpointRepository,
     SyncRunRepository,
     IngestedEventRepository,
+    CurrentStateRecordRepository,
   ],
   exports: [
     TypeOrmModule,
@@ -112,6 +116,7 @@ const entities = [
     SyncCheckpointRepository,
     SyncRunRepository,
     IngestedEventRepository,
+    CurrentStateRecordRepository,
   ],
 })
 export class DatabaseModule {}

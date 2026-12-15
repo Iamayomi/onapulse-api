@@ -39,10 +39,10 @@ This is the proposed build order for the MVP. Check items off as they are comple
 - [~] Implement logical-replication streaming with durable PostgreSQL checkpoints. _(Durable checkpoint storage + idempotent ingest endpoint exist; connector runtime supports cursor/polling CDC mode and checkpointing. Native WAL logical-replication reader is not bundled (requires dedicated connector deployment/driver).)_
 - [~] Implement MongoDB initial snapshot for selected collections with bounded sampling/backfill. _(Connector-agent runtime snapshots selected collections in batches and reports checkpoints; control-plane stores selection/discovery metadata.)_
 - [~] Implement MongoDB Change Streams ingestion with durable resume tokens. _(Connector-agent runtime consumes Change Streams (when mongodb driver available) and posts resume-token checkpoints; control plane stores checkpoints idempotently.)_
-- [~] Implement event normalization, type mapping and schema/version handling for PostgreSQL and MongoDB. _(Normalized event envelope (eventId/table/op/payload/eventTime) enforced; selection/sensitive-field rules applied on ingest. Full type mapping/schema-version/ClickHouse models pending.)_
+- [~] Implement event normalization, type mapping and schema/version handling for PostgreSQL and MongoDB. _(Normalized event envelope (eventId/table/op/payload/eventTime) enforced; selection/sensitive-field rules applied on ingest. Minimal schema-versioned mapping (`mapped_payload`, `schema_version`, `source_event_time`) + `current_state_records` upsert added. Full ClickHouse type/model mapping still pending.)_
 - [~] Implement idempotent delivery, deduplication and safe retry behavior. _(ingested_events unique (org,source,event_id) + insert-or-ignore dedupe; checkpoints advanced after accepted batch. Replay/DLQ/operator recovery pending.)_
 - [~] Implement a CDC status surface for freshness, lag, slot/resume-token health and last source-specific checkpoint. _(`GET /:dataSourceId/status` returns connector state + latest checkpoint/run summary; true lag/freshness requires connector runtime reporting.)_
-- [ ] Load normalized events and current-state models into ClickHouse.
+- [~] Load normalized events and current-state models into ClickHouse. _(Control-plane stores normalized event history + current-state projection in Postgres (`ingested_events`, `current_state_records`). Actual ClickHouse sink/DDL/load worker not implemented.)_
 
 ## Phase 4 — Metrics and first dashboard
 

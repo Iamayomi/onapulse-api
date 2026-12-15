@@ -12,4 +12,5 @@ export enum Collections {
   SYNC_CHECKPOINTS = "sync_checkpoints",
   SYNC_RUNS = "sync_runs",
   INGESTED_EVENTS = "ingested_events",
+  CURRENT_STATE_RECORDS = "current_state_records",
 }

@@ -10,6 +10,7 @@ import { DataSourceSelectionRepository } from "@/infrastructure/database/data-so
 import { SyncCheckpointRepository } from "@/infrastructure/database/sync-checkpoint/sync-checkpoint.repository";
 import { SyncRunRepository } from "@/infrastructure/database/sync-run/sync-run.repository";
 import { IngestedEventRepository } from "@/infrastructure/database/ingested-event/ingested-event.repository";
+import { CurrentStateRecordRepository } from "@/infrastructure/database/current-state/current-state-record.repository";
 
 type InEvent = { eventId: string; table?: string; op?: string; payload?: Record<string, unknown>; eventTime?: string };
 
@@ -23,6 +24,7 @@ export class IngestConnectorBatchUseCase {
     private readonly checkpointRepo: SyncCheckpointRepository,
     private readonly runRepo: SyncRunRepository,
     private readonly eventRepo: IngestedEventRepository,
+    private readonly currentStateRepo: CurrentStateRecordRepository,
     private readonly audit: RecordAuditEventService,
   ) {}
 
@@ -96,7 +98,24 @@ export class IngestConnectorBatchUseCase {
           accepted_at: new Date(),
         } as any);
 
-        if (inserted) accepted++; else duplicates++;
+        if (inserted) {
+          accepted++;
+          const recordKey = this.recordKey(ev, payload);
+          const isDelete = String(ev.op ?? "").toLowerCase() === "delete";
+          await this.currentStateRepo.upsertState({
+            organization_id: connector.organization_id,
+            data_source_id: source.id,
+            table_name: ev.table ?? "unknown",
+            record_key: recordKey,
+            schema_version: "v1",
+            payload: isDelete ? {} : mapped,
+            source_event_time: sourceEventTime && !Number.isNaN(sourceEventTime.getTime()) ? sourceEventTime : null,
+            last_event_id: ev.eventId,
+            is_deleted: isDelete,
+          } as any);
+        } else {
+          duplicates++;
+        }
       }
 
       const checkpointStatus = "healthy";
@@ -139,6 +158,20 @@ export class IngestConnectorBatchUseCase {
       out[k] = this.mapValue(v);
     }
     return out;
+  }
+
+  private recordKey(ev: InEvent, payload: Record<string, unknown>): string {
+    const p = payload ?? {};
+    const candidate =
+      (p["id"] ?? p["_id"] ?? p["ID"] ?? p["uuid"] ?? (p["documentKey"] as any)?.["_id"]);
+    if (candidate !== undefined && candidate !== null && String(candidate) !== "") {
+      return String(typeof candidate === "object" ? JSON.stringify(candidate) : candidate).slice(0, 512);
+    }
+    // Fallback: stable hash of payload for snapshot rows without an id.
+    const base = JSON.stringify(p);
+    let h = 0;
+    for (let i = 0; i < base.length; i++) h = ((h << 5) - h + base.charCodeAt(i)) | 0;
+    return `${ev.table ?? "row"}:${(h >>> 0).toString(16)}`;
   }
 
   private mapValue(v: unknown): unknown {
