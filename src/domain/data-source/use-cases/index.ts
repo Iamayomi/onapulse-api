@@ -16,3 +16,5 @@ export * from "./get-connector-work.usecase";
 export * from "./ingest-connector-batch.usecase";
 export * from "./report-connector-discovery.usecase";
 export * from "./list-sync-dead-letters.usecase";
+export * from "./resolve-sync-dead-letter.usecase";
+export * from "./reset-data-source-sync.usecase";

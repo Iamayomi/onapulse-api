@@ -51,10 +51,12 @@ export class UpdateDataSourceSelectionUseCase {
         action: r.action === "mask" ? "mask" : "exclude",
       }));
 
+      const existing = await this.selectionRepo.findForSource(input.organizationId, source.id);
+      const nextVersion = (existing?.config_version ?? 0) + 1;
       const saved = await this.selectionRepo.upsertForSource(input.organizationId, source.id, {
         selected_tables: selectedTables as unknown[],
         sensitive_fields: sensitiveFields as unknown[],
-        config_version: 1,
+        config_version: nextVersion,
       });
 
       await this.audit.record({

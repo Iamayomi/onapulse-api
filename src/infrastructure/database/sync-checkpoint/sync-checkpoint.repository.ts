@@ -18,6 +18,10 @@ export class SyncCheckpointRepository extends TypeOrmBaseRepository<SyncCheckpoi
     return this.repo.find({ where: { organization_id: orgId, data_source_id: dataSourceId }, order: { updated_at: "DESC" } });
   }
 
+  async clearForSource(orgId: string, dataSourceId: string): Promise<void> {
+    await this.repo.softDelete({ organization_id: orgId, data_source_id: dataSourceId } as any);
+  }
+
   async upsertCheckpoint(input: { orgId: string; dataSourceId: string; connectorId: string | null; streamKey: string; checkpoint: Record<string, unknown>; status: string; lastEventAt?: Date | null; safeErrorCode?: string | null; }): Promise<SyncCheckpoint> {
     const row = await this.getOrCreate(input.orgId, input.dataSourceId, input.streamKey);
     await this.repo.update({ id: row.id }, {

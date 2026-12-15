@@ -13,4 +13,6 @@ export class SyncDeadLetter extends BaseEntity {
   @Column({ type: "varchar", length: 128 }) reason: string;
   @Column({ type: "varchar", length: 64, nullable: true }) safe_error_code: string | null;
   @Column({ type: "jsonb", default: () => "'{}'" }) payload: Record<string, unknown>;
+  @Column({ type: "timestamptz", nullable: true }) resolved_at: Date | null;
+  @Column({ type: "varchar", length: 255, nullable: true }) resolution_note: string | null;
 }
