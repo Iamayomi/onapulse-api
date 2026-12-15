@@ -1,0 +1,129 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MembershipRole, MembershipStatus } from "@/common";
+import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
+import { OrganizationMembership } from "../entities/organization-membership.entity";
+import { OrganizationPolicy } from "../policies/organization.policy";
+import { RemoveOrganizationMemberUseCase } from "./remove-organization-member.usecase";
+
+const buildMembership = (
+  userId: string,
+  role: MembershipRole,
+): OrganizationMembership =>
+  OrganizationMembership.fromPersistence({
+    id: `membership-${userId}`,
+    organization_id: "org-1",
+    user_id: userId,
+    role,
+    status: MembershipStatus.ACTIVE,
+    created_at: new Date("2026-01-01T00:00:00Z"),
+    updated_at: new Date("2026-01-01T00:00:00Z"),
+  });
+
+describe("RemoveOrganizationMemberUseCase", () => {
+  let membershipRepo: {
+    findActiveMembershipDomain: ReturnType<typeof vi.fn>;
+    findMembershipDomain: ReturnType<typeof vi.fn>;
+    countActiveOwners: ReturnType<typeof vi.fn>;
+    updateStatus: ReturnType<typeof vi.fn>;
+  };
+  let audit: { record: ReturnType<typeof vi.fn> };
+  let useCase: RemoveOrganizationMemberUseCase;
+
+  const input = {
+    actorUserId: "actor",
+    organizationId: "org-1",
+    memberUserId: "target",
+  };
+
+  beforeEach(() => {
+    membershipRepo = {
+      findActiveMembershipDomain: vi.fn(),
+      findMembershipDomain: vi.fn(),
+      countActiveOwners: vi.fn(),
+      updateStatus: vi.fn(),
+    };
+    audit = { record: vi.fn() };
+    useCase = new RemoveOrganizationMemberUseCase(
+      membershipRepo as unknown as OrganizationMembershipRepository,
+      new OrganizationPolicy(),
+      audit as unknown as RecordAuditEventService,
+    );
+  });
+
+  it("rejects callers without an active membership", async () => {
+    membershipRepo.findActiveMembershipDomain.mockResolvedValue(null);
+
+    const result = await useCase.execute(input);
+
+    expect(result.statusCode).toBe(403);
+    expect(membershipRepo.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("rejects viewers", async () => {
+    membershipRepo.findActiveMembershipDomain.mockResolvedValue(
+      buildMembership("actor", MembershipRole.VIEWER),
+    );
+
+    const result = await useCase.execute(input);
+
+    expect(result.statusCode).toBe(403);
+    expect(membershipRepo.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("stops an admin from removing an owner", async () => {
+    membershipRepo.findActiveMembershipDomain.mockResolvedValue(
+      buildMembership("actor", MembershipRole.ADMIN),
+    );
+    membershipRepo.findMembershipDomain.mockResolvedValue(
+      buildMembership("target", MembershipRole.OWNER),
+    );
+
+    const result = await useCase.execute(input);
+
+    expect(result.statusCode).toBe(403);
+    expect(membershipRepo.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("refuses to remove the last active owner", async () => {
+    membershipRepo.findActiveMembershipDomain.mockResolvedValue(
+      buildMembership("actor", MembershipRole.OWNER),
+    );
+    membershipRepo.findMembershipDomain.mockResolvedValue(
+      buildMembership("target", MembershipRole.OWNER),
+    );
+    membershipRepo.countActiveOwners.mockResolvedValue(1);
+
+    const result = await useCase.execute(input);
+
+    expect(result.statusCode).toBe(409);
+    expect(membershipRepo.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("revokes another owner when an owner remains, and records an audit event", async () => {
+    membershipRepo.findActiveMembershipDomain.mockResolvedValue(
+      buildMembership("actor", MembershipRole.OWNER),
+    );
+    membershipRepo.findMembershipDomain.mockResolvedValue(
+      buildMembership("target", MembershipRole.OWNER),
+    );
+    membershipRepo.countActiveOwners.mockResolvedValue(2);
+    membershipRepo.updateStatus.mockResolvedValue(null);
+
+    const result = await useCase.execute(input);
+
+    expect(result.success).toBe(true);
+    expect(membershipRepo.updateStatus).toHaveBeenCalledWith(
+      "org-1",
+      "target",
+      MembershipStatus.REVOKED,
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "membership.revoked",
+        organization_id: "org-1",
+        actor_user_id: "actor",
+      }),
+    );
+  });
+});

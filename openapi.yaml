@@ -1,0 +1,2218 @@
+openapi: 3.0.0
+paths:
+  /api/v1/auth/login:
+    post:
+      description: |2-
+
+            **User Login Flow**
+
+            Authenticates user with email and password, returns JWT tokens.
+
+            **Process:**
+            1. Validates email format and password presence
+            2. Looks up user by email
+            3. Verifies password hash
+            4. Checks account status (active, pending verification, suspended)
+            5. Generates access + refresh tokens
+            6. Creates session with device tracking
+            7. Returns user data and tokens
+
+            **Token Usage:**
+            - `access_token`: Include in `Authorization: Bearer <token>` header
+            - `refresh_token`: Use to obtain new access token when expired
+
+            **Account Status Handling:**
+            - `pending_verification`: Login allowed, but email verification required
+            - `active`: Full access
+            - `suspended`: Login blocked
+            - `inactive`: Login blocked
+
+            **Security:**
+            - Failed login attempts are logged
+            - Session tracks device info and IP address
+            - Tokens are blacklisted on logout
+
+            **Error Handling:**
+            - `400`: Validation errors
+            - `401`: Invalid credentials
+            - `403`: Account suspended or locked
+            - `500`: Internal server error
+            
+      operationId: AuthController_login
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginDto'
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                example:
+                  success: true
+                  statusCode: 200
+                  message: Login successful
+                  data:
+                    user:
+                      id: uuid
+                      email: user@example.com
+                      roles:
+                        - user
+                      status: active
+                      email_verified: true
+                      phone_verified: false
+                    tokens:
+                      access_token: eyJ...
+                      refresh_token: eyJ...
+                      expires_in: 86400
+                      token_type: Bearer
+                    session_id: sess_...
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid email or password
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Login with email and password
+      tags:
+        - Auth
+  /api/v1/auth/register:
+    post:
+      description: |2-
+
+            **Email/password registration**
+
+            Creates a local account (status = pending_verification) and sends a 6-letter
+            email verification code.
+
+            - If the email is new: creates the user and returns an OTP reference.
+            - If the email exists but is not verified: re-sends a verification code.
+            - If the email is already verified: returns a conflict.
+            
+      operationId: AuthController_register
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterDto'
+      responses:
+        '201':
+          description: Registration successful, verification code sent
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Email already registered
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Register a new user
+      tags:
+        - Auth
+  /api/v1/auth/google:
+    post:
+      description: |2-
+
+            **Google OAuth Flow (login + auto-signup)**
+
+            Authenticates a user via a Google ID token. Identity is keyed by Google's
+            stable subject (`sub`), not by email.
+
+            **Process:**
+            1. Frontend obtains a Google ID token
+            2. Backend verifies the token server-side and reads `sub` + verified email
+            3. If a Google identity is already linked (by `sub`) -> sign in
+            4. Else if a local account exists for the verified email -> link identity and sign in
+            5. Else (verified email, no account) -> auto-create the account and sign in
+
+            **Safety:** an unverified Google email is never trusted for linking or signup.
+            
+      operationId: AuthController_googleAuth
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleAuthDto'
+      responses:
+        '200':
+          description: Google authentication successful
+        '400':
+          description: Invalid/unverified Google token
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Login or sign up with Google
+      tags:
+        - Auth
+  /api/v1/auth/github:
+    post:
+      description: |2-
+
+            **GitHub OAuth Flow (login + auto-signup)**
+
+            Authenticates a user via a GitHub OAuth authorization code. Identity is keyed
+            by GitHub's stable user id, not by email.
+
+            **Process:**
+            1. Frontend completes GitHub OAuth and sends the `code`
+            2. Backend exchanges the code, fetches the GitHub user + verified emails
+            3. If a GitHub identity is already linked (by subject) -> sign in
+            4. Else if a local account exists for the verified email -> link identity and sign in
+            5. Else (verified email, no account) -> auto-create the account and sign in
+
+            **Safety:** an unverified GitHub email is never trusted for linking or signup.
+            
+      operationId: AuthController_githubAuth
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GitHubAuthDto'
+      responses:
+        '200':
+          description: GitHub authentication successful
+        '400':
+          description: Invalid GitHub authorization
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Login or sign up with GitHub
+      tags:
+        - Auth
+  /api/v1/auth/refresh:
+    post:
+      description: |2-
+
+            **Token Refresh Flow**
+
+            Exchange a valid refresh token for new access + refresh tokens.
+
+            **Process:**
+            1. Validates refresh token signature and expiry
+            2. Blacklists the old refresh token (one-time use)
+            3. Generates new access + refresh token pair
+            4. Updates session mapping
+
+            **Security:**
+            - Refresh tokens are single-use (old token is blacklisted)
+            - New refresh token issued with each refresh
+            - Session remains active
+
+            **Frontend Usage:**
+            1. Call this endpoint when `access_token` expires (401 response)
+            2. Store new tokens securely
+            3. Retry the original failed request
+
+            **Error Handling:**
+            - `400`: Validation errors
+            - `401`: Invalid or expired refresh token
+            - `500`: Internal server error
+            
+      operationId: AuthController_refresh
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenDto'
+      responses:
+        '200':
+          description: Token refreshed successfully
+          content:
+            application/json:
+              schema:
+                example:
+                  success: true
+                  statusCode: 200
+                  message: Token refreshed successfully
+                  data:
+                    tokens:
+                      access_token: eyJ...
+                      refresh_token: eyJ...
+                      expires_in: 86400
+                      token_type: Bearer
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or expired refresh token
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Refresh access token
+      tags:
+        - Auth
+  /api/v1/auth/logout:
+    post:
+      description: |2-
+
+            **Logout Flow**
+
+            Invalidates current session and blacklists access token.
+
+            **Process:**
+            1. Validates access token
+            2. Blacklists token (prevents reuse)
+            3. Invalidates session
+            4. Returns success
+
+            **Security:**
+            - Access token is blacklisted until expiry
+            - Session is immediately invalidated
+            - Refresh token for this session is also invalidated
+
+            **Frontend Usage:**
+            1. Clear stored tokens from local storage/secure storage
+            2. Redirect to login screen
+            3. Optionally call this endpoint for server-side invalidation
+
+            **Error Handling:**
+            - `401`: Invalid or missing token
+            - `500`: Internal server error (but logout still succeeds)
+            
+      operationId: AuthController_logout
+      parameters: []
+      responses:
+        '200':
+          description: Logged out successfully
+          content:
+            application/json:
+              schema:
+                example:
+                  success: true
+                  statusCode: 200
+                  message: Logged out successfully
+                  data: null
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Logout and invalidate tokens
+      tags:
+        - Auth
+  /api/v1/auth/forgot-password:
+    post:
+      description: |2-
+
+            **Forgot Password Flow**
+
+            Sends a password reset OTP to the user's email.
+
+            **Process:**
+            1. Validates email format
+            2. Checks if user exists (but doesn't reveal this)
+            3. Invalidates any existing pending reset OTPs
+            4. Generates new 6-digit OTP
+            5. Stores OTP with 10-minute expiry
+            6. Returns reference for reset password endpoint
+
+            **Security:**
+            - Always returns success (prevents email enumeration)
+            - If email doesn't exist, no OTP is sent but response is same
+            - Previous OTPs are invalidated when new one is generated
+
+            **Development/Staging:**
+            - OTP_FIXED_CODE may optionally set a fixed six-digit code for local development
+            - OTP is included in response for debugging
+
+            **Production:**
+            - OTP is randomly generated 6-digit code
+            - OTP is sent via email service
+            - OTP is NOT included in response
+
+            **Frontend Flow:**
+            1. User enters email
+            2. Call this endpoint
+            3. Show "Check your email" message
+            4. Navigate to OTP entry screen
+            5. Use `reference` for reset password API call
+
+            **Error Handling:**
+            - `400`: Invalid email format
+            - `500`: Internal server error
+            
+      operationId: AuthController_forgotPassword
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordDto'
+      responses:
+        '200':
+          description: Password reset OTP sent (or would be sent)
+          content:
+            application/json:
+              schema:
+                example:
+                  success: true
+                  statusCode: 200
+                  message: If the email exists, a password reset OTP has been sent
+                  data:
+                    reference: otp_password_reset_...
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Request password reset OTP
+      tags:
+        - Auth
+  /api/v1/auth/reset-password:
+    post:
+      description: |2-
+
+            **Reset Password Flow**
+
+            Resets user password using the OTP received via email.
+
+            **Process:**
+            1. Validates OTP reference and code
+            2. Checks OTP expiry and attempt limits
+            3. Verifies OTP code matches
+            4. Hashes new password
+            5. Updates user password
+            6. Invalidates all user sessions (force re-login)
+            7. Returns success
+
+            **Security:**
+            - OTP expires after 10 minutes
+            - Maximum 3 attempts per OTP
+            - All sessions are invalidated after password reset
+            - User must login again on all devices
+
+            **Frontend Flow:**
+            1. User receives OTP via email
+            2. User enters OTP and new password
+            3. Call this endpoint with `reference`, `otp`, `email`, `new_password`
+            4. Show success message
+            5. Navigate to login screen
+
+            **Error Handling:**
+            - `400`: Invalid/expired OTP, password validation errors
+            - `404`: OTP reference not found
+            - `500`: Internal server error
+            
+      operationId: AuthController_resetPassword
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordDto'
+      responses:
+        '200':
+          description: Password reset successfully
+          content:
+            application/json:
+              schema:
+                example:
+                  success: true
+                  statusCode: 200
+                  message: >-
+                    Password reset successfully. Please login with your new
+                    password.
+                  data: null
+        '400':
+          description: Invalid or expired OTP
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Reset password with OTP
+      tags:
+        - Auth
+  /api/v1/auth/change-password:
+    post:
+      description: |2-
+
+            **Change / Set Password Flow**
+
+            Updates the authenticated user's password.
+
+            **Process:**
+            1. If the account already has a password, `current_password` is required and verified
+            2. If the account was created via Google (no password yet), `current_password` is omitted
+               and a password is set so the user can also sign in with email and password
+            3. Hashes and stores the new password
+
+            **Security:**
+            - Requires a valid access token
+            - Current password must match when one already exists
+            
+      operationId: AuthController_changePassword
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordDto'
+      responses:
+        '200':
+          description: Password updated successfully
+        '400':
+          description: Current password is incorrect or required
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Change or set password
+      tags:
+        - Auth
+  /api/v1/auth/verify-email:
+    post:
+      description: |2-
+
+            **Email Verification Flow**
+
+            Verifies user email address using the OTP sent during registration.
+
+            **Process:**
+            1. Validates OTP reference and code
+            2. Checks OTP expiry and attempt limits
+            3. Verifies OTP code matches
+            4. Updates user email verification status
+            5. Activates user account
+            6. Returns success
+
+            **Account Activation:**
+            - User status changes from `pending_verification` to `active`
+            - `email_verified` set to `true`
+            - User can now access all features
+
+            **Frontend Flow:**
+            1. User receives OTP via email after registration
+            2. User enters OTP on verification screen
+            3. Call this endpoint with `reference`, `otp`, `email`
+            4. Show success message
+            5. Navigate to dashboard
+
+            **Error Handling:**
+            - `400`: Invalid/expired OTP
+            - `404`: OTP reference not found
+            - `500`: Internal server error
+            
+      operationId: AuthController_verifyEmail
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyEmailDto'
+      responses:
+        '200':
+          description: Email verified successfully
+          content:
+            application/json:
+              schema:
+                example:
+                  success: true
+                  statusCode: 200
+                  message: Email verified successfully
+                  data: null
+        '400':
+          description: Invalid or expired OTP
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Verify email with OTP
+      tags:
+        - Auth
+  /api/v1/auth/resend-verification:
+    post:
+      description: >-
+        Resends the email verification OTP to the user's email address.
+        Invalidates any existing pending verification OTPs and generates a new
+        one. Always returns success to prevent email enumeration.
+      operationId: AuthController_resendVerification
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendVerificationDto'
+      responses:
+        '200':
+          description: Verification email resent if email exists
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      summary: Resend email verification OTP
+      tags:
+        - Auth
+  /api/v1/users/me:
+    get:
+      description: >-
+        Returns the authenticated user's profile including account details and
+        preferences.
+      operationId: UserController_getMe
+      parameters: []
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Get current user profile
+      tags:
+        - Users
+  /api/v1/users:
+    get:
+      description: >-
+        Returns a paginated list of all users, optionally filtered by email or
+        status. Pass includeDeleted=true to include soft-deleted users.
+        Restricted to admin roles.
+      operationId: UserController_listUsers
+      parameters:
+        - name: email
+          required: false
+          in: query
+          schema:
+            example: user@example.com
+            type: string
+        - name: status
+          required: false
+          in: query
+          schema:
+            type: string
+            enum:
+              - pending_verification
+              - active
+              - suspended
+              - deleted
+              - invited
+              - revoked
+        - name: page
+          required: false
+          in: query
+          schema:
+            default: 1
+            type: number
+        - name: limit
+          required: false
+          in: query
+          schema:
+            default: 10
+            type: number
+        - name: includeDeleted
+          required: false
+          in: query
+          description: Include soft-deleted users in the results
+          schema:
+            default: false
+            type: boolean
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: List users (admin only)
+      tags:
+        - Users
+  /api/v1/users/{id}:
+    delete:
+      description: >-
+        Soft-deletes the specified user by default. Pass ?permanent=true to
+        hard-delete the user permanently. Restricted to admin roles.
+      operationId: UserController_deleteUser
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            example: 550e8400-e29b-41d4-a716-446655440000
+            type: string
+        - name: permanent
+          required: false
+          in: query
+          description: >-
+            Permanently remove the user (hard delete). Defaults to a recoverable
+            soft delete.
+          schema:
+            default: false
+            type: boolean
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Delete a user (admin only)
+      tags:
+        - Users
+    patch:
+      description: Updates a user's roles and/or status. Restricted to admin roles.
+      operationId: UserController_updateUser
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            example: 550e8400-e29b-41d4-a716-446655440000
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserAdminDto'
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Update a user (admin only)
+      tags:
+        - Users
+    get:
+      description: Returns a user's public profile by their unique identifier.
+      operationId: UserController_getUser
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            example: 550e8400-e29b-41d4-a716-446655440000
+            type: string
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Get user by ID
+      tags:
+        - Users
+  /api/v1/users/{id}/restore:
+    post:
+      description: >-
+        Restores a previously soft-deleted user account. Restricted to admin
+        roles.
+      operationId: UserController_restoreUser
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            example: 550e8400-e29b-41d4-a716-446655440000
+            type: string
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Restore a soft-deleted user (admin only)
+      tags:
+        - Users
+  /api/v1/users/{id}/suspend:
+    patch:
+      description: Suspends the specified user's account. Restricted to admin roles.
+      operationId: UserController_suspendUser
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            example: 550e8400-e29b-41d4-a716-446655440000
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendUserBodyDto'
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Suspend a user (admin only)
+      tags:
+        - Users
+  /api/v1/users/{id}/activate:
+    patch:
+      description: Reactivates a suspended user's account. Restricted to admin roles.
+      operationId: UserController_activateUser
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            example: 550e8400-e29b-41d4-a716-446655440000
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateUserDto'
+      responses:
+        '200':
+          description: ''
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+        - bearer: []
+      summary: Activate a user (admin only)
+      tags:
+        - Users
+info:
+  title: Onapulse API
+  description: >-
+    Onapulse financial data and analytics API
+
+
+    ## Response Format
+
+
+    Every response follows this structure.
+
+
+    ### Success
+
+
+    ```json
+
+    {
+      "success": true,
+      "statusCode": 200,
+      "message": "Success",
+      "data": {},
+      "timestamp": "2026-07-23T16:00:00Z",
+      "requestId": "req_xxx"
+    }
+
+    ```
+
+
+    ### Error
+
+
+    ```json
+
+    {
+      "success": false,
+      "statusCode": 400,
+      "message": "Validation failed",
+      "code": "BAD_REQUEST",
+      "validationError": [
+        { "field": "email", "message": "Email is required" }
+      ],
+      "path": "/api/v1/auth/login",
+      "timestamp": "2026-07-23T16:00:00Z",
+      "requestId": "req_xxx"
+    }
+
+    ```
+
+
+    ### Error Codes
+
+
+    | Code | Status | Description |
+
+    |------|--------|-------------|
+
+    | `BAD_REQUEST` | 400 | Invalid request body or parameters. Also the status
+    for DTO validation failures — see `configureValidation()` |
+
+    | `UNAUTHENTICATED` | 401 | Missing or invalid authentication |
+
+    | `FORBIDDEN` | 403 | Insufficient permissions |
+
+    | `NOT_FOUND` | 404 | Resource does not exist |
+
+    | `ALREADY_EXISTS` | 409 | Resource already exists |
+
+    | `UNPROCESSABLE_ENTITY` | 422 | Reserved. DTO validation currently returns
+    400, not 422 |
+
+    | `TOO_MANY_REQUESTS` | 429 | Rate limit exceeded |
+
+    | `INTERNAL` | 500 | Unexpected server error |
+
+    | `SERVICE_UNAVAILABLE` | 503 | Service temporarily unavailable |
+  version: 1.0.0
+  contact:
+    name: Onapulse Team
+    url: https://onapulse.app
+    email: dev@onapulse.app
+  license:
+    name: UNLICENSED
+    url: https://opensource.org/licenses/UNLICENSED
+tags: []
+servers:
+  - url: /
+    description: Current Origin
+components:
+  securitySchemes:
+    JWT-auth:
+      scheme: bearer
+      bearerFormat: JWT
+      type: http
+      name: Authorization
+      description: 'JWT token. Format: Bearer {token}'
+      in: header
+    API-Key:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: API Key for authentication
+    RequestId:
+      type: apiKey
+      in: header
+      name: X-Request-Id
+      description: Request tracing identifier
+  schemas:
+    ErrorResponse:
+      type: object
+      required:
+        - success
+        - statusCode
+        - error
+        - timestamp
+        - path
+      properties:
+        success:
+          type: boolean
+          example: false
+        statusCode:
+          type: integer
+          example: 400
+        error:
+          type: object
+          required:
+            - code
+            - message
+          description: >-
+            Machine-readable error code plus a human-readable message. Match
+            IErrorDetails in src/common/interface/response.interface.ts.
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+              description: >-
+                Stable, branchable code. Status-derived when the exception did
+                not supply one (e.g. NOT_FOUND, UNAUTHENTICATED,
+                RATE_LIMIT_EXCEEDED).
+            message:
+              type: string
+              example: 'Validation failed: email'
+            details:
+              type: object
+              description: >-
+                Present on validation errors. `fields` lists the offending
+                properties.
+              properties:
+                fields:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field:
+                        type: string
+                        example: email
+                      message:
+                        type: string
+                        example: Email is invalid
+        path:
+          type: string
+          example: /api/v1/users
+        requestId:
+          type: string
+          example: req_01J7M9...
+        timestamp:
+          type: string
+          format: date-time
+      example:
+        success: false
+        statusCode: 400
+        error:
+          code: VALIDATION_ERROR
+          message: 'Validation failed: email'
+          details:
+            fields:
+              - field: email
+                message: Email is invalid
+        path: /api/v1/auth/email-otp/request
+        timestamp: '2026-07-23T16:00:00Z'
+        requestId: req_xxxxx
+    SuccessResponse:
+      type: object
+      required:
+        - success
+        - statusCode
+        - message
+        - timestamp
+      properties:
+        success:
+          type: boolean
+          example: true
+        statusCode:
+          type: integer
+          example: 200
+        message:
+          type: string
+          example: User retrieved successfully
+        data:
+          type: object
+          additionalProperties: true
+        timestamp:
+          type: string
+          format: date-time
+        requestId:
+          type: string
+          example: req_xxx
+      example:
+        success: true
+        statusCode: 200
+        message: User retrieved successfully
+        data:
+          id: a8d4b9e2-7b84-4f74-93d6-5d8a3d3d5b9c
+          firstName: Ayomide
+          lastName: Segun
+          email: ayomide@example.com
+        timestamp: '2026-07-23T15:45:00.000Z'
+        requestId: req_xxx
+    PaginationMeta:
+      type: object
+      properties:
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 10
+        total:
+          type: integer
+          example: 250
+        totalPages:
+          type: integer
+          example: 25
+        hasNext:
+          type: boolean
+          example: true
+        hasPrevious:
+          type: boolean
+          example: false
+    PaginatedResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            meta:
+              $ref: '#/components/schemas/PaginationMeta'
+      example:
+        success: true
+        statusCode: 200
+        message: Users retrieved successfully
+        data:
+          - id: '1'
+            name: John
+          - id: '2'
+            name: Jane
+        meta:
+          page: 1
+          limit: 10
+          total: 250
+          totalPages: 25
+          hasNext: true
+          hasPrevious: false
+        timestamp: '2026-07-23T15:45:00.000Z'
+    CreatedResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessResponse'
+        - type: object
+          properties:
+            statusCode:
+              type: integer
+              example: 201
+      example:
+        success: true
+        statusCode: 201
+        message: Account created successfully
+        data:
+          id: '123'
+          email: john@example.com
+        timestamp: '2026-07-23T15:45:00.000Z'
+    NoContentResponse:
+      type: object
+      example:
+        success: true
+        statusCode: 200
+        message: User deleted successfully
+        timestamp: '2026-07-23T15:45:00.000Z'
+    LoginDto:
+      type: object
+      properties:
+        email:
+          type: string
+          description: Registered email address
+          example: user@example.com
+          format: email
+        password:
+          type: string
+          description: Account password
+          example: Password123!
+        device_id:
+          type: string
+          description: >-
+            Stable client-generated device identifier (persisted on the client).
+            Used for new-device security detection; not biometric.
+          example: d7a2f6d0-6f2a-4d8d-9a2b-0d6f8b2c1a11
+        device_name:
+          type: string
+          description: Human-friendly device name shown in security alerts.
+          example: Chrome on macOS
+      required:
+        - email
+        - password
+    RegisterDto:
+      type: object
+      properties:
+        email:
+          type: string
+          description: Email address for the new account
+          example: user@example.com
+          format: email
+        password:
+          type: string
+          description: Account password (min 8 characters)
+          example: Password123!
+          minLength: 8
+          maxLength: 128
+      required:
+        - email
+        - password
+    GoogleAuthDto:
+      type: object
+      properties:
+        id_token:
+          type: string
+          description: Google ID token obtained from Google Sign-In client-side flow
+          example: eyJhbGciOiJSUzI1NiIs...
+        device_id:
+          type: string
+          description: Stable client-generated device identifier (persisted on the client).
+        device_name:
+          type: string
+          description: Human-friendly device name shown in security alerts.
+      required:
+        - id_token
+    GitHubAuthDto:
+      type: object
+      properties:
+        code:
+          type: string
+          description: >-
+            GitHub OAuth authorization code obtained from the GitHub sign-in
+            redirect
+          example: abc123def456
+        device_id:
+          type: string
+          description: Stable client-generated device identifier (persisted on the client).
+        device_name:
+          type: string
+          description: Human-friendly device name shown in security alerts.
+      required:
+        - code
+    RefreshTokenDto:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+          description: Valid refresh token obtained during login or registration
+          example: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
+      required:
+        - refresh_token
+    ForgotPasswordDto:
+      type: object
+      properties:
+        email:
+          type: string
+          description: Email address to receive password reset OTP
+          example: user@example.com
+          format: email
+      required:
+        - email
+    ResetPasswordDto:
+      type: object
+      properties:
+        reference:
+          type: string
+          description: OTP reference returned from forgot-password endpoint
+          example: otp_password_reset_abc123
+        otp:
+          type: string
+          description: 6-letter OTP code received via email (A-Z)
+          example: ABCDEF
+          minLength: 6
+          maxLength: 6
+        email:
+          type: string
+          description: Email address used for the password reset request
+          example: user@example.com
+          format: email
+        new_password:
+          type: string
+          description: New password (min 8, max 128 characters)
+          example: NewPassword123!
+          minLength: 8
+          maxLength: 128
+      required:
+        - reference
+        - otp
+        - email
+        - new_password
+    ChangePasswordDto:
+      type: object
+      properties:
+        current_password:
+          type: string
+          description: >-
+            Current password. Required only when the account already has a
+            password. Omit for social (Google) accounts to set a password for
+            the first time.
+          example: CurrentPass123!
+        new_password:
+          type: string
+          description: New password (min 8, max 128 characters)
+          example: NewPassword123!
+          minLength: 8
+          maxLength: 128
+      required:
+        - new_password
+    VerifyEmailDto:
+      type: object
+      properties:
+        reference:
+          type: string
+          description: OTP reference returned from register endpoint
+          example: otp_email_verification_xyz789
+        otp:
+          type: string
+          description: 6-letter OTP code received via email (A-Z)
+          example: ABCDEF
+          minLength: 6
+          maxLength: 6
+        email:
+          type: string
+          description: Email address to verify
+          example: user@example.com
+          format: email
+      required:
+        - reference
+        - otp
+        - email
+    ResendVerificationDto:
+      type: object
+      properties:
+        email:
+          type: string
+          description: Email address to resend verification
+          example: user@example.com
+          format: email
+      required:
+        - email
+    SuspendUserBodyDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          example: Violation of terms of service
+    ActivateUserDto:
+      type: object
+      properties:
+        userId:
+          type: string
+          example: 550e8400-e29b-41d4-a716-446655440000
+      required:
+        - userId
+    UpdateUserAdminDto:
+      type: object
+      properties:
+        id:
+          type: string
+          example: 550e8400-e29b-41d4-a716-446655440000
+        email:
+          type: string
+          example: user@example.com
+        roles:
+          type: array
+          example:
+            - user
+            - admin
+          items:
+            type: string
+            enum:
+              - user
+              - admin
+        status:
+          type: string
+          enum:
+            - pending_verification
+            - active
+            - suspended
+            - deleted
+            - invited
+            - revoked
+        emailVerified:
+          type: boolean
+          example: true
+        phoneVerified:
+          type: boolean
+          example: true
+        tempPassword:
+          type: boolean
+          example: true
+        lastLoginAt:
+          type: string
+          example: '2026-01-01T09:00:00.000Z'
