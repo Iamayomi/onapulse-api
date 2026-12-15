@@ -15,32 +15,34 @@ This is the proposed build order for the MVP. Check items off as they are comple
 
 - [x] Set up the NestJS modular monolith and shared configuration/logging conventions.
 - [x] Set up PostgreSQL schema and migrations for organizations, users, memberships, roles and audit events.
-- [~] Implement authentication, organization context and authorization guards. _(Auth implemented: register/login/refresh/logout, 6-letter email OTP verify/resend, forgot/reset/change password, Google/GitHub/Apple sign-in with device/new-IP security signals and session revocation. Missing: organization-selection context propagation, tenant/organization HTTP guard + decorator, and org-scoped request enforcement on routes.)_
-- [~] Add tenant-scoped repositories and verify all resource lookups enforce organization ownership. _(Org/membership/audit repos + membership-derived domain use cases/policy exist and deny access without an active membership; no organization/tenant-scoped HTTP controllers yet, and owner-invariant mutations are not enforced in DB transactions/row locks.)_
+- [~] Implement authentication, organization context and authorization guards. _(Auth implemented: register/login/refresh/logout, 6-letter email OTP verify/resend, forgot/reset/change password, Google/GitHub/Apple sign-in with device/new-IP security signals and session revocation. Organization context guard/decorator implemented (`OrganizationContextGuard` + `@OrgRoles`/`@OrgContext`/`@OrgId`): tenant context is resolved from route/header org ID but access is derived only from an active membership (deny-by-default, generic denial for missing/mismatched tenant). Org-scoped HTTP routes enforce tenant context/roles. Missing: organization-selection UX/session context beyond membership-scoped endpoints; worker/job authorization re-checks when jobs exist.)_
+- [~] Add tenant-scoped repositories and verify all resource lookups enforce organization ownership. _(Org/membership/audit repos + membership-derived domain use cases/policy exist and deny access without an active membership; organization HTTP controllers enforce context via guard. Owner-invariant mutations (create org+owner, revoke/remove member, role change, ownership transfer) are enforced atomically in DB transactions/row locks. Tenant-owned business resources (sources/metrics/alerts/reports) are not modeled yet.)_
 - [ ] Build initial Next.js workspace and sign-in flows.
-- [~] Add Docker-based local development for the API, web app, PostgreSQL, ClickHouse and Redis. _(Dockerfile + docker-compose added for API + PostgreSQL + Redis; web app and ClickHouse are not included yet.)_
+- [~] Add Docker-based local development for the API, web app, PostgreSQL, ClickHouse and Redis. _(Dockerfile + docker-compose for API + PostgreSQL + Redis + ClickHouse; real `/api/v1/health` endpoint added and Docker API healthcheck points to it. Next.js web app not scaffolded/included yet.)_
 
 ## Phase 2 — Data source and connector foundation
 
-- [ ] Define versioned API contracts for source registration, connector identity, health and sync status.
-- [ ] Implement encrypted credential storage and redaction from logs/errors.
-- [ ] Implement PostgreSQL customer-source connection validation using least-privilege guidance.
-- [ ] Implement MongoDB source validation through the NestJS Mongoose integration, including Change Stream prerequisites and scoped permissions.
-- [ ] Build the NestJS/TypeScript connector process, configuration and secure outbound registration flow.
-- [ ] Implement schema discovery and tenant-scoped table/column selection.
-- [ ] Add sensitive-column exclusion/masking controls and audit events for configuration changes.
+- [~] Define versioned API contracts for source registration, connector identity, health and sync status. _(Engines: `postgresql|mongodb|mysql|mssql`. `POST/GET /organizations/:organizationId/data-sources`, `GET /:dataSourceId`, `GET /:dataSourceId/status`, `POST /:dataSourceId/test|pause|resume|rotate-credential|discover`, `GET/POST /:dataSourceId/selection`, `DELETE /:dataSourceId`, `POST /:dataSourceId/connectors` added with tenant guard + owner/admin role enforcement. Status/error contract includes safe `status` + `safe_error_code` (no secrets/raw driver errors). Sync lag/freshness endpoint not added yet (no sync pipeline).)_
+- [~] Implement encrypted credential storage and redaction rules. _(AES-256-GCM encrypted `source_credentials` store keyed by `ENCRYPTION_KEY`; API accepts secrets only at register/rotate and never returns them (`has_credential` only). Connector credential is returned once at registration; only a hash ref is stored. Config is sanitized to drop secret-like keys. Logs/audit store metadata only.)_
+- [~] Implement PostgreSQL customer-source connection validation with least-privilege guidance. _(Control-plane test validates reachability/auth/TLS option, PostgreSQL version (12+), and basic CONNECT/USAGE privilege signal; maps failures to safe error codes. Deeper logical-replication/publication/slot-readiness checks and dedicated connector-runtime validation still pending.)_
+- [~] Implement MongoDB source connection validation through the NestJS/Mongoose connector path. _(Control-plane registration/test accepts `engine=mongodb` and performs safe reachability/TLS/replica-set(Change-Stream-capable)/version/privilege-signal checks via the MongoDB driver when available (optional runtime dep). Full NestJS/Mongoose connector-process validation/discovery + snapshot/change-stream lifecycle still pending.)_
+- [~] Implement MySQL/MSSQL source connection validation. _(Control-plane registration/test accepts `engine=mysql|mssql` (credential required), validates connectivity/version/basic query via optional `mysql2`/`mssql` drivers with safe error mapping. Deeper CDC/binlog/SQL-Agent-readiness and connector-runtime validation pending.)_
+- [ ] Build the NestJS/TypeScript connector process with secure outbound registration. _(Connector identity registration + one-time credential/hash ref implemented in control plane; `GET /:dataSourceId/status` exposes connector state. No standalone outbound connector agent process/heartbeat runtime yet.)_
+- [~] Implement schema discovery and table/column selection for PostgreSQL. _(Control-plane `POST /:dataSourceId/discover` (PostgreSQL/MySQL/MSSQL metadata-only via information_schema) + persisted `data_source_selections` + `GET/POST /:dataSourceId/selection` for selected tables/columns and sensitive-field rules. Connector-driven discovery/selection sync not implemented.)_
+- [ ] Implement MongoDB database/collection/field discovery and selection. _(Not implemented in control plane; Mongo discovery is connector-agent-owned. Selection/config contract accepts versioned `source_config` only.)_
+- [~] Enforce tenant-scoped data selection, sensitive-field exclusion and audit events. _(All data-source routes org-membership scoped via `OrganizationContextGuard` and role-gated (owner/admin for mutations) for postgres/mongodb/mysql/mssql. Secrets never returned; audit events recorded for create/test/pause/resume/delete/credential-rotate/connector-register/discover/selection-updated. Selection/sensitive-field rules are stored but not yet enforced by a sync/ingestion pipeline.)_
 
 ## Phase 3 — Reliable snapshot and CDC pipeline
 
-- [ ] Select consistent snapshot strategies that coordinate safely with PostgreSQL WAL positions and MongoDB Change Stream resume positions.
-- [ ] Implement snapshot extraction with bounded memory, progress reporting and restart behavior.
-- [ ] Implement PostgreSQL logical replication capture for selected tables.
-- [ ] Implement MongoDB collection snapshots and Change Stream capture for selected collections.
-- [ ] Persist checkpoints and make event delivery/processing idempotent.
-- [ ] Add retry/backoff, duplicate handling, schema versioning and a dead-letter/inspection path.
-- [ ] Load replicated raw/curated records into tenant-safe ClickHouse structures.
-- [ ] Expose sync status, freshness, lag and last checkpoint in the API and UI.
-- [ ] Add PostgreSQL WAL/replication-slot and MongoDB oplog/resume-token monitoring with actionable recovery states.
+- [~] Implement source validation, version checks and CDC prerequisite checks. _(Control-plane: Postgres (version/wal_level/replication role/slot signal), Mongo (version/replica-set or sharded), MySQL (version + binlog ROW/log_bin signal), MSSQL (version + best-effort encrypted-connection probe + CDC/Agent-readiness signal) with safe errors. Full connector-side slot/publication/oplog-history checks remain connector-runtime responsibilities.)_
+- [~] Implement a consistent PostgreSQL initial snapshot with bounded backfill. _(Connector-agent runtime snapshots selected tables in bounded batches and posts idempotent events/checkpoints; full WAL-position-consistent snapshot coordination is still a follow-up.)_
+- [~] Implement logical-replication streaming with durable PostgreSQL checkpoints. _(Durable checkpoint storage + idempotent ingest endpoint exist; connector runtime supports cursor/polling CDC mode and checkpointing. Native WAL logical-replication reader is not bundled (requires dedicated connector deployment/driver).)_
+- [~] Implement MongoDB initial snapshot for selected collections with bounded sampling/backfill. _(Connector-agent runtime snapshots selected collections in batches and reports checkpoints; control-plane stores selection/discovery metadata.)_
+- [~] Implement MongoDB Change Streams ingestion with durable resume tokens. _(Connector-agent runtime consumes Change Streams (when mongodb driver available) and posts resume-token checkpoints; control plane stores checkpoints idempotently.)_
+- [~] Implement event normalization, type mapping and schema/version handling for PostgreSQL and MongoDB. _(Normalized event envelope (eventId/table/op/payload/eventTime) enforced; selection/sensitive-field rules applied on ingest. Full type mapping/schema-version/ClickHouse models pending.)_
+- [~] Implement idempotent delivery, deduplication and safe retry behavior. _(ingested_events unique (org,source,event_id) + insert-or-ignore dedupe; checkpoints advanced after accepted batch. Replay/DLQ/operator recovery pending.)_
+- [~] Implement a CDC status surface for freshness, lag, slot/resume-token health and last source-specific checkpoint. _(`GET /:dataSourceId/status` returns connector state + latest checkpoint/run summary; true lag/freshness requires connector runtime reporting.)_
+- [ ] Load normalized events and current-state models into ClickHouse.
 
 ## Phase 4 — Metrics and first dashboard
 

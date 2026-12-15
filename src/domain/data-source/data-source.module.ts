@@ -1,0 +1,47 @@
+import { Module } from "@nestjs/common";
+import { InfrastructureModule } from "@/infrastructure/infrastructure.module";
+import { AuditModule } from "@/domain/audit/audit.module";
+import { RegisterDataSourceUseCase } from "./use-cases/register-data-source.usecase";
+import { ListDataSourcesUseCase } from "./use-cases/list-data-sources.usecase";
+import { GetDataSourceUseCase } from "./use-cases/get-data-source.usecase";
+import { GetDataSourceStatusUseCase } from "./use-cases/get-data-source-status.usecase";
+import { TestDataSourceConnectionUseCase } from "./use-cases/test-data-source-connection.usecase";
+import { PauseDataSourceUseCase } from "./use-cases/pause-data-source.usecase";
+import { ResumeDataSourceUseCase } from "./use-cases/resume-data-source.usecase";
+import { DeleteDataSourceUseCase } from "./use-cases/delete-data-source.usecase";
+import { RegisterConnectorUseCase } from "./use-cases/register-connector.usecase";
+import { RotateDataSourceCredentialUseCase } from "./use-cases/rotate-data-source-credential.usecase";
+import { DiscoverDataSourceSchemaUseCase } from "./use-cases/discover-data-source-schema.usecase";
+import { UpdateDataSourceSelectionUseCase } from "./use-cases/update-data-source-selection.usecase";
+import { GetDataSourceSelectionUseCase } from "./use-cases/get-data-source-selection.usecase";
+import { ConnectorHeartbeatUseCase } from "./use-cases/connector-heartbeat.usecase";
+import { GetConnectorWorkUseCase } from "./use-cases/get-connector-work.usecase";
+import { IngestConnectorBatchUseCase } from "./use-cases/ingest-connector-batch.usecase";
+import { ReportConnectorDiscoveryUseCase } from "./use-cases/report-connector-discovery.usecase";
+
+const useCases = [
+  RegisterDataSourceUseCase,
+  ListDataSourcesUseCase,
+  GetDataSourceUseCase,
+  GetDataSourceStatusUseCase,
+  TestDataSourceConnectionUseCase,
+  PauseDataSourceUseCase,
+  ResumeDataSourceUseCase,
+  DeleteDataSourceUseCase,
+  RegisterConnectorUseCase,
+  RotateDataSourceCredentialUseCase,
+  DiscoverDataSourceSchemaUseCase,
+  UpdateDataSourceSelectionUseCase,
+  GetDataSourceSelectionUseCase,
+  ConnectorHeartbeatUseCase,
+  GetConnectorWorkUseCase,
+  IngestConnectorBatchUseCase,
+  ReportConnectorDiscoveryUseCase,
+];
+
+@Module({
+  imports: [InfrastructureModule, AuditModule],
+  providers: useCases,
+  exports: useCases,
+})
+export class DataSourceModule {}

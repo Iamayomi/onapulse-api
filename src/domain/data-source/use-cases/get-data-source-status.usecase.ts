@@ -1,0 +1,96 @@
+import { Injectable } from "@nestjs/common";
+import { IApiResponse } from "@/common/interface/response.interface";
+import { StructuredLogger } from "@/common/logging/structured-logger";
+import { ResponseBuilder, createNotFoundError } from "@/common/responses";
+import { DataSourceRepository } from "@/infrastructure/database/data-source/data-source.repository";
+import { ConnectorInstanceRepository } from "@/infrastructure/database/connector-instance/connector-instance.repository";
+import { SyncCheckpointRepository } from "@/infrastructure/database/sync-checkpoint/sync-checkpoint.repository";
+import { SyncRunRepository } from "@/infrastructure/database/sync-run/sync-run.repository";
+import { toSafeDataSourceView } from "../data-source.mapper";
+import { DataSourceSafeView } from "../interface/data-source.interface";
+
+export interface DataSourceStatusView {
+  source: DataSourceSafeView;
+  connectors: Array<{
+    id: string;
+    status: string;
+    agent_version: string | null;
+    last_heartbeat_at: Date | null;
+    revoked_at: Date | null;
+    created_at: Date;
+  }>;
+  checkpoints: Array<{
+    streamKey: string;
+    status: string;
+    lastEventAt: Date | null;
+    lastAcceptedAt: Date | null;
+    safeErrorCode: string | null;
+  }>;
+  latestRun: {
+    id: string;
+    kind: string;
+    status: string;
+    startedAt: Date;
+    finishedAt: Date | null;
+    recordsAccepted: number;
+    recordsRejected: number;
+    safeErrorCode: string | null;
+  } | null;
+}
+
+@Injectable()
+export class GetDataSourceStatusUseCase {
+  private readonly logger = new StructuredLogger(GetDataSourceStatusUseCase.name);
+
+  constructor(
+    private readonly dataSourceRepo: DataSourceRepository,
+    private readonly connectorRepo: ConnectorInstanceRepository,
+    private readonly checkpointRepo: SyncCheckpointRepository,
+    private readonly runRepo: SyncRunRepository,
+  ) {}
+
+  async execute(organizationId: string, dataSourceId: string): Promise<IApiResponse<DataSourceStatusView>> {
+    try {
+      const source = await this.dataSourceRepo.findByIdForOrg(dataSourceId, organizationId);
+      if (!source) return ResponseBuilder.error(createNotFoundError("Data source", "id"));
+
+      const [connectors, checkpoints, latestRun] = await Promise.all([
+        this.connectorRepo.listForSource(organizationId, source.id),
+        this.checkpointRepo.findForSource(organizationId, source.id),
+        this.runRepo.latestForSource(organizationId, source.id),
+      ]);
+
+      return ResponseBuilder.success({
+        source: toSafeDataSourceView(source),
+        connectors: connectors.map((c) => ({
+          id: c.id,
+          status: c.status,
+          agent_version: c.agent_version,
+          last_heartbeat_at: c.last_heartbeat_at ?? null,
+          revoked_at: c.revoked_at ?? null,
+          created_at: c.created_at,
+        })),
+        checkpoints: checkpoints.map((c) => ({
+          streamKey: c.stream_key,
+          status: c.status,
+          lastEventAt: c.last_event_at ?? null,
+          lastAcceptedAt: c.last_accepted_at ?? null,
+          safeErrorCode: c.safe_error_code ?? null,
+        })),
+        latestRun: latestRun ? {
+          id: latestRun.id,
+          kind: latestRun.kind,
+          status: latestRun.status,
+          startedAt: latestRun.started_at,
+          finishedAt: latestRun.finished_at ?? null,
+          recordsAccepted: latestRun.records_accepted,
+          recordsRejected: latestRun.records_rejected,
+          safeErrorCode: latestRun.safe_error_code ?? null,
+        } : null,
+      }, "Data source status retrieved");
+    } catch (error) {
+      this.logger.error("Get data source status failed", error);
+      return ResponseBuilder.internalError("Failed to get data source status");
+    }
+  }
+}

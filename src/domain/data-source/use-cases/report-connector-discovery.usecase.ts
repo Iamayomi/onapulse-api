@@ -1,0 +1,60 @@
+import { Injectable } from "@nestjs/common";
+import { IApiResponse } from "@/common/interface/response.interface";
+import { StructuredLogger } from "@/common/logging/structured-logger";
+import { ResponseBuilder } from "@/common/responses";
+import { hashConnectorCredential, safeEqualHex } from "@/common/utils/connector-auth.util";
+import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { ConnectorInstanceRepository } from "@/infrastructure/database/connector-instance/connector-instance.repository";
+import { DataSourceRepository } from "@/infrastructure/database/data-source/data-source.repository";
+import { DataSourceSelectionRepository } from "@/infrastructure/database/data-source-selection/data-source-selection.repository";
+
+@Injectable()
+export class ReportConnectorDiscoveryUseCase {
+  private readonly logger = new StructuredLogger(ReportConnectorDiscoveryUseCase.name);
+  constructor(
+    private readonly connectorRepo: ConnectorInstanceRepository,
+    private readonly dataSourceRepo: DataSourceRepository,
+    private readonly selectionRepo: DataSourceSelectionRepository,
+    private readonly audit: RecordAuditEventService,
+  ) {}
+
+  async execute(input: {
+    connectorId: string;
+    connectorCredential: string;
+    discoveredSchema: unknown[];
+  }): Promise<IApiResponse<{ accepted: boolean }>> {
+    try {
+      const connector = await this.connectorRepo.findById(input.connectorId);
+      if (!connector || !connector.credential_ref || connector.revoked_at) {
+        return ResponseBuilder.error({ code: "CONNECTOR_UNAUTHORIZED", type: "AUTHENTICATION", message: "Connector not authorized", timestamp: new Date() } as any);
+      }
+      const ref = hashConnectorCredential(input.connectorCredential || "");
+      if (!safeEqualHex(ref, connector.credential_ref)) {
+        return ResponseBuilder.error({ code: "CONNECTOR_UNAUTHORIZED", type: "AUTHENTICATION", message: "Connector not authorized", timestamp: new Date() } as any);
+      }
+      const source = await this.dataSourceRepo.findByIdForOrg(connector.data_source_id, connector.organization_id);
+      if (!source) return ResponseBuilder.error({ code: "NOT_FOUND", type: "NOT_FOUND", message: "Source not found", timestamp: new Date() } as any);
+
+      // Metadata only. Do not store sampled row values.
+      const schema = Array.isArray(input.discoveredSchema) ? input.discoveredSchema.slice(0, 2000) : [];
+      await this.selectionRepo.upsertForSource(connector.organization_id, source.id, {
+        discovered_schema: schema as unknown[],
+        last_discovered_at: new Date(),
+      });
+
+      await this.audit.record({
+        organization_id: connector.organization_id,
+        actor_user_id: null,
+        action: "data_source.schema_discovered_by_connector",
+        resource_type: "data_source",
+        resource_id: source.id,
+        metadata: { engine: source.engine, itemCount: schema.length, connectorId: connector.id },
+      });
+
+      return ResponseBuilder.success({ accepted: true }, "Discovery accepted");
+    } catch (error) {
+      this.logger.error("Report connector discovery failed", error);
+      return ResponseBuilder.internalError("Failed to accept discovery");
+    }
+  }
+}

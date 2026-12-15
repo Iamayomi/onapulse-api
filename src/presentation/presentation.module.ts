@@ -5,6 +5,9 @@ import { OrganizationContextGuard } from "@/infrastructure/auth/guards/organizat
 import { AuthController } from "./auth/auth.controller";
 import { UserController } from "./user/user.controller";
 import { OrganizationController } from "./organization/organization.controller";
+import { HealthController } from "./health/health.controller";
+import { DataSourceController } from "./data-source/data-source.controller";
+import { ConnectorController } from "./data-source/connector.controller";
 
 /**
  * Presentation Module
@@ -12,7 +15,7 @@ import { OrganizationController } from "./organization/organization.controller";
  */
 @Module({
   imports: [InfrastructureModule, DomainModule],
-  controllers: [AuthController, UserController, OrganizationController],
+  controllers: [AuthController, UserController, OrganizationController, HealthController, DataSourceController, ConnectorController],
   providers: [OrganizationContextGuard],
 })
 export class PresentationModule {}
