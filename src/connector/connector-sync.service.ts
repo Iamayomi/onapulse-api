@@ -124,31 +124,47 @@ export class ConnectorSyncService {
     const engine = work.dataSource.engine;
     const cred = process.env.SOURCE_CREDENTIAL || "";
     for (const t of tables) {
-      const rows = await this.readRows(engine, work, cred, t, 500);
-      if (!rows.length) continue;
+      const streamKey = `${t.schema}.${t.name}`;
+      const cp = this.checkpointFor(work, streamKey);
+      if (cp.snapshotDone) continue; // snapshot completed; incremental CDC/checkpoint reset controls next phase
+      const offset = Number(cp.snapshotOffset ?? 0);
+      const limit = 500;
+      const rows = await this.readRows(engine, work, cred, t, limit, offset);
+      if (!rows.length) {
+        await this.cp.ingest({
+          streamKey,
+          kind: "snapshot",
+          checkpoint: { ...cp, table: streamKey, snapshotDone: true, snapshotOffset: offset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
+          events: [],
+        });
+        continue;
+      }
       const events = rows.map((row: any, idx: number) => ({
-        eventId: this.stableEventId([work.dataSource.id, t.schema, t.name, "snapshot", String(row?.id ?? row?._id ?? idx), JSON.stringify(row).slice(0, 200)]),
+        eventId: this.stableEventId([work.dataSource.id, t.schema, t.name, "snapshot", String(offset + idx), String(row?.id ?? row?._id ?? ""), JSON.stringify(row).slice(0, 200)]),
         table: t.name,
         op: "snapshot",
         payload: row,
         eventTime: new Date().toISOString(),
       }));
+      const nextOffset = offset + rows.length;
+      const done = rows.length < limit;
       await this.cp.ingest({
-        streamKey: `${t.schema}.${t.name}`,
+        streamKey,
         kind: "snapshot",
-        checkpoint: { table: `${t.schema}.${t.name}`, offset: events.length, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
+        checkpoint: { ...cp, table: streamKey, snapshotDone: done, snapshotOffset: nextOffset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null },
         events,
       });
     }
   }
 
-  private async readRows(engine: string, work: ConnectorWork, cred: string, t: any, limit: number): Promise<any[]> {
+  private async readRows(engine: string, work: ConnectorWork, cred: string, t: any, limit: number, offset = 0): Promise<any[]> {
+    const ref = this.tableRef(engine, t);
     if (engine === "postgresql") {
       const { Client } = await import("pg");
       const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
       const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
       await client.connect();
-      try { const res = await client.query(`SELECT * FROM "${t.schema}"."${t.name}" LIMIT $1`, [limit]); return res.rows; }
+      try { const res = await client.query(`SELECT * FROM ${ref} OFFSET $1 LIMIT $2`, [offset, limit]); return res.rows; }
       finally { await client.end().catch(() => {}); }
     }
     if (engine === "mysql") {
@@ -156,13 +172,19 @@ export class ConnectorSyncService {
       const mysql = await import("mysql2/promise");
       const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
       const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
-      try { const [rows] = await conn.query(`SELECT * FROM \`${t.schema}\`.\`${t.name}\` LIMIT ?`, [limit]); return rows as any[]; }
+      try { const [rows] = await conn.query(`SELECT * FROM ${ref} LIMIT ? OFFSET ?`, [limit, offset]); return rows as any[]; }
       finally { await conn.end().catch(() => {}); }
     }
     // @ts-ignore
     const mssql = await import("mssql");
     const pool = await mssql.connect(cred);
-    try { const res = await pool.request().query(`SELECT TOP (${limit}) * FROM [${t.schema}].[${t.name}]`); return res.recordset as any[]; }
+    try {
+      const req = pool.request();
+      req.input("offset", offset);
+      req.input("limit", limit);
+      const res = await req.query(`SELECT * FROM ${ref} ORDER BY (SELECT NULL) OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`);
+      return res.recordset as any[];
+    }
     finally { await pool.close().catch(() => {}); }
   }
 
@@ -175,19 +197,28 @@ export class ConnectorSyncService {
     try {
       const db = client.db(work.dataSource.database_name || undefined);
       for (const c of tables) {
-        const docs = await db.collection(c.name).find({}).limit(500).toArray();
-        if (!docs.length) continue;
+        const streamKey = `mongo:${db.databaseName}.${c.name}`;
+        const cp = this.checkpointFor(work, streamKey);
+        if (cp.snapshotDone) continue;
+        const offset = Number(cp.snapshotOffset ?? 0);
+        const limit = 500;
+        const docs = await db.collection(c.name).find({}).skip(offset).limit(limit).toArray();
+        if (!docs.length) {
+          await this.cp.ingest({ streamKey, kind: "snapshot", checkpoint: { ...cp, collection: c.name, snapshotDone: true, snapshotOffset: offset, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null }, events: [] });
+          continue;
+        }
         const events = docs.map((doc: any, idx: number) => ({
-          eventId: this.stableEventId([work.dataSource.id, db.databaseName, c.name, "snapshot", String(doc?._id ?? idx)]),
+          eventId: this.stableEventId([work.dataSource.id, db.databaseName, c.name, "snapshot", String(offset + idx), String(doc?._id ?? "")]),
           table: c.name,
           op: "snapshot",
           payload: doc,
           eventTime: new Date().toISOString(),
         }));
+        const nextOffset = offset + docs.length;
         await this.cp.ingest({
-          streamKey: `mongo:${db.databaseName}.${c.name}`,
+          streamKey,
           kind: "snapshot",
-          checkpoint: { collection: c.name, offset: events.length, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null },
+          checkpoint: { ...cp, collection: c.name, snapshotDone: docs.length < limit, snapshotOffset: nextOffset, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null },
           events,
         });
       }
