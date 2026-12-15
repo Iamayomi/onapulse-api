@@ -114,8 +114,10 @@ export class ConnectorSyncService {
       return { discovered: discovered.length, selected: selected.length, mode: "mongo" };
     }
 
+    // SQL: snapshot baseline + cursor polling CDC (idempotent). Native WAL/binlog/SQL Agent readers are a follow-up.
     await this.snapshotSql(work, selected);
-    return { discovered: discovered.length, selected: selected.length, mode: "sql-snapshot-baseline" };
+    await this.incrementalSql(work, selected);
+    return { discovered: discovered.length, selected: selected.length, mode: "sql-snapshot+cursor-cdc" };
   }
 
   private async snapshotSql(work: ConnectorWork, tables: any[]) {
@@ -230,5 +232,101 @@ export class ConnectorSyncService {
       try { await stream.close(); } catch {}
       try { await client.close(); } catch {}
     }
+  }
+
+  private checkpointFor(work: ConnectorWork, streamKey: string): Record<string, any> {
+    return ((work.checkpoints || []).find((c) => c.streamKey === streamKey)?.checkpoint as Record<string, any>) || {};
+  }
+
+  private pickCursorColumn(columns: any[]): string | null {
+    const names = new Set((columns || []).map((c: any) => String(c.name || c.column_name || "").toLowerCase()));
+    for (const c of ["updated_at", "modified_at", "updatedon", "last_modified_at", "created_at", "id"]) {
+      if (names.has(c)) return c;
+    }
+    return null;
+  }
+
+  private quoteIdent(engine: string, name: string): string {
+    if (engine === "mysql") return "`" + name.replace(/`/g, "``") + "`";
+    if (engine === "mssql") return "[" + name.replace(/\]/g, "]]") + "]";
+    return '"' + name.replace(/"/g, '""') + '"';
+  }
+
+  private tableRef(engine: string, t: any): string {
+    return `${this.quoteIdent(engine, t.schema)}.${this.quoteIdent(engine, t.name)}`;
+  }
+
+  private async incrementalSql(work: ConnectorWork, tables: any[]) {
+    const engine = work.dataSource.engine;
+    const cred = process.env.SOURCE_CREDENTIAL || "";
+    for (const t of tables) {
+      const cursor = this.pickCursorColumn(t.columns || []);
+      if (!cursor) continue; // no safe cursor; snapshot baseline already ran
+      const streamKey = `${t.schema}.${t.name}`;
+      const cp = this.checkpointFor(work, streamKey);
+      const lastCursor = cp.cursorValue ?? null;
+      const rows = await this.readRowsIncremental(engine, work, cred, t, cursor, lastCursor, 500);
+      if (!rows.length) continue;
+      const events = rows.map((row: any, idx: number) => ({
+        eventId: this.stableEventId([work.dataSource.id, t.schema, t.name, "cdc", String(row?.id ?? row?._id ?? ""), String(row?.[cursor] ?? idx), JSON.stringify(row).slice(0, 200)]),
+        table: t.name,
+        op: "upsert",
+        payload: row,
+        eventTime: row?.[cursor] ? new Date(row[cursor]).toISOString() : new Date().toISOString(),
+      }));
+      const maxCursor = rows[rows.length - 1]?.[cursor] ?? lastCursor;
+      await this.cp.ingest({
+        streamKey,
+        kind: "cdc",
+        checkpoint: { table: streamKey, cursorColumn: cursor, cursorValue: maxCursor, at: new Date().toISOString(), engine },
+        events,
+      });
+    }
+  }
+
+  private async readRowsIncremental(engine: string, work: ConnectorWork, cred: string, t: any, cursor: string, lastCursor: any, limit: number): Promise<any[]> {
+    const ref = this.tableRef(engine, t);
+    const col = this.quoteIdent(engine, cursor);
+    if (engine === "postgresql") {
+      const { Client } = await import("pg");
+      const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
+      const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+      await client.connect();
+      try {
+        const sql = lastCursor == null
+          ? `SELECT * FROM ${ref} ORDER BY ${col} ASC LIMIT $1`
+          : `SELECT * FROM ${ref} WHERE ${col} > $1 ORDER BY ${col} ASC LIMIT $2`;
+        const res = await client.query(sql, lastCursor == null ? [limit] : [lastCursor, limit]);
+        return res.rows;
+      } finally { await client.end().catch(() => {}); }
+    }
+    if (engine === "mysql") {
+      // @ts-ignore
+      const mysql = await import("mysql2/promise");
+      const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+      const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
+      try {
+        const sql = lastCursor == null
+          ? `SELECT * FROM ${ref} ORDER BY ${col} ASC LIMIT ?`
+          : `SELECT * FROM ${ref} WHERE ${col} > ? ORDER BY ${col} ASC LIMIT ?`;
+        const [rows] = await conn.query(sql, lastCursor == null ? [limit] : [lastCursor, limit]);
+        return rows as any[];
+      } finally { await conn.end().catch(() => {}); }
+    }
+    // @ts-ignore
+    const mssql = await import("mssql");
+    const pool = await mssql.connect(cred);
+    try {
+      const req = pool.request();
+      if (lastCursor == null) {
+        req.input("limit", limit);
+        const res = await req.query(`SELECT TOP (@limit) * FROM ${ref} ORDER BY ${col} ASC`);
+        return res.recordset as any[];
+      }
+      req.input("lastCursor", lastCursor);
+      req.input("limit", limit);
+      const res = await req.query(`SELECT TOP (@limit) * FROM ${ref} WHERE ${col} > @lastCursor ORDER BY ${col} ASC`);
+      return res.recordset as any[];
+    } finally { await pool.close().catch(() => {}); }
   }
 }
