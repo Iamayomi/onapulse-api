@@ -6,6 +6,7 @@ import { DataSourceRepository } from "@/infrastructure/database/data-source/data
 import { ConnectorInstanceRepository } from "@/infrastructure/database/connector-instance/connector-instance.repository";
 import { SyncCheckpointRepository } from "@/infrastructure/database/sync-checkpoint/sync-checkpoint.repository";
 import { SyncRunRepository } from "@/infrastructure/database/sync-run/sync-run.repository";
+import { SyncDeadLetterRepository } from "@/infrastructure/database/sync-dead-letter/sync-dead-letter.repository";
 import { toSafeDataSourceView } from "../data-source.mapper";
 import { DataSourceSafeView } from "../interface/data-source.interface";
 
@@ -43,6 +44,7 @@ export interface DataSourceStatusView {
     lastAcceptedAt: Date | null;
     freshnessSeconds: number | null;
   };
+  deadLetterCount: number;
 }
 
 @Injectable()
@@ -54,6 +56,7 @@ export class GetDataSourceStatusUseCase {
     private readonly connectorRepo: ConnectorInstanceRepository,
     private readonly checkpointRepo: SyncCheckpointRepository,
     private readonly runRepo: SyncRunRepository,
+    private readonly deadLetterRepo: SyncDeadLetterRepository,
   ) {}
 
   async execute(organizationId: string, dataSourceId: string): Promise<IApiResponse<DataSourceStatusView>> {
@@ -61,10 +64,11 @@ export class GetDataSourceStatusUseCase {
       const source = await this.dataSourceRepo.findByIdForOrg(dataSourceId, organizationId);
       if (!source) return ResponseBuilder.error(createNotFoundError("Data source", "id"));
 
-      const [connectors, checkpoints, latestRun] = await Promise.all([
+      const [connectors, checkpoints, latestRun, deadLetters] = await Promise.all([
         this.connectorRepo.listForSource(organizationId, source.id),
         this.checkpointRepo.findForSource(organizationId, source.id),
         this.runRepo.latestForSource(organizationId, source.id),
+        this.deadLetterRepo.listForSource(organizationId, source.id, 100),
       ]);
 
       const now = Date.now();
@@ -116,6 +120,7 @@ export class GetDataSourceStatusUseCase {
           lastAcceptedAt,
           freshnessSeconds: age(lastAcceptedAt ?? lastEventAt),
         },
+        deadLetterCount: deadLetters.length,
       }, "Data source status retrieved");
     } catch (error) {
       this.logger.error("Get data source status failed", error);
