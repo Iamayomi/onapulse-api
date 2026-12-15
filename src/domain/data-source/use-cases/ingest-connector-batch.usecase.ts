@@ -55,11 +55,18 @@ export class IngestConnectorBatchUseCase {
       }
 
       const selection = await this.selectionRepo.findForSource(connector.organization_id, source.id);
-      const selectedTableList = ((selection?.selected_tables as any[]) ?? []).map((t: any) => String(t?.name ?? t?.table ?? "")).filter(Boolean);
-      const selectedTables = new Set(selectedTableList);
+      const selectedTableDefs = ((selection?.selected_tables as any[]) ?? []).map((t: any) => ({
+        name: String(t?.name ?? t?.table ?? ""),
+        columns: Array.isArray(t?.columns) ? t.columns.map((c: any) => String(c?.name ?? c).trim()).filter(Boolean) : [],
+      })).filter((t: any) => t.name);
+      const selectedTables = new Set(selectedTableDefs.map((t: any) => t.name));
+      const selectedColumnsByTable = new Map<string, Set<string>>(
+        selectedTableDefs.filter((t: any) => t.columns.length > 0).map((t: any) => [t.name, new Set(t.columns)]),
+      );
       // Default deny: no customer data replication until a selection is confirmed.
       const enforceSelection = true;
       const sensitiveRules: Array<{ table: string; field: string; action: "exclude" | "mask" }> = ((selection?.sensitive_fields as any[]) ?? []).map((r: any) => ({ table: String(r.table ?? r.tableName ?? ""), field: String(r.field ?? r.column ?? ""), action: r.action === "mask" ? "mask" : "exclude" }));
+      const schemaVersion = `v${Number(selection?.config_version ?? 1)}`;
 
       const run = await this.runRepo.createRun({
         organization_id: connector.organization_id,
@@ -85,7 +92,8 @@ export class IngestConnectorBatchUseCase {
           if (ev.table && !selectedTables.has(ev.table)) { rejected++; continue; }
         }
 
-        const payload = this.applySensitiveRules(ev.table, (ev.payload ?? {}) as Record<string, unknown>, sensitiveRules);
+        const payload0 = this.applyColumnSelection(ev.table, (ev.payload ?? {}) as Record<string, unknown>, selectedColumnsByTable);
+        const payload = this.applySensitiveRules(ev.table, payload0, sensitiveRules);
         const mapped = this.mapPayload(payload);
         const sourceEventTimeRaw = ev.eventTime ? new Date(ev.eventTime) : null;
         const sourceEventTime = sourceEventTimeRaw && !Number.isNaN(sourceEventTimeRaw.getTime()) ? sourceEventTimeRaw : null;
@@ -99,7 +107,7 @@ export class IngestConnectorBatchUseCase {
           op: ev.op ?? null,
           payload,
           mapped_payload: mapped,
-          schema_version: "v1",
+          schema_version: schemaVersion,
           source_event_time: sourceEventTime,
           accepted_at: acceptedAt,
         } as any);
@@ -113,7 +121,7 @@ export class IngestConnectorBatchUseCase {
             data_source_id: source.id,
             table_name: ev.table ?? "unknown",
             record_key: recordKey,
-            schema_version: "v1",
+            schema_version: schemaVersion,
             payload: isDelete ? {} : mapped,
             source_event_time: sourceEventTime,
             last_event_id: ev.eventId,
@@ -126,7 +134,7 @@ export class IngestConnectorBatchUseCase {
             event_id: ev.eventId,
             table_name: ev.table ?? "",
             op: ev.op ?? "",
-            schema_version: "v1",
+            schema_version: schemaVersion,
             source_event_time: sourceEventTime ? sourceEventTime.toISOString() : null,
             accepted_at: acceptedAt.toISOString(),
             payload_json: JSON.stringify(payload),
@@ -137,7 +145,7 @@ export class IngestConnectorBatchUseCase {
             data_source_id: source.id,
             table_name: ev.table ?? "unknown",
             record_key: recordKey,
-            schema_version: "v1",
+            schema_version: schemaVersion,
             is_deleted: isDelete ? 1 : 0,
             source_event_time: sourceEventTime ? sourceEventTime.toISOString() : null,
             updated_at: acceptedAt.toISOString(),
@@ -171,6 +179,21 @@ export class IngestConnectorBatchUseCase {
       this.logger.error("Ingest connector batch failed", error);
       return ResponseBuilder.internalError("Failed to ingest batch");
     }
+  }
+
+  private applyColumnSelection(table: string | undefined, payload: Record<string, unknown>, selectedColumnsByTable: Map<string, Set<string>>): Record<string, unknown> {
+    if (!table || !payload || typeof payload !== "object") return payload ?? {};
+    const cols = selectedColumnsByTable.get(table);
+    if (!cols || cols.size === 0) return { ...payload }; // no column restriction specified
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(payload)) {
+      if (cols.has(k)) out[k] = v;
+    }
+    // Preserve common key fields when present for stable current-state upserts.
+    for (const k of ["id", "_id", "ID", "uuid"]) {
+      if (k in payload && !(k in out)) out[k] = (payload as any)[k];
+    }
+    return out;
   }
 
   private applySensitiveRules(table: string | undefined, payload: Record<string, unknown>, rules: Array<{ table: string; field: string; action: "exclude" | "mask" }>): Record<string, unknown> {
