@@ -148,6 +148,19 @@ export interface CloudinaryConfig {
 }
 
 /**
+ * ClickHouse Configuration
+ */
+export interface ClickHouseConfig {
+  url: string;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  database: string;
+  request_timeout_ms: number;
+}
+
+/**
  * OTP Configuration
  */
 export interface OtpConfig {
@@ -233,6 +246,7 @@ export interface EnvironmentConfig {
   github: GitHubConfig;
   apple: AppleConfig;
   resend: ResendConfig;
+  clickhouse: ClickHouseConfig;
 }
 
 /**

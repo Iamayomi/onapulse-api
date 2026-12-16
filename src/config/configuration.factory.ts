@@ -2,6 +2,7 @@ import {
   AppConfig,
   AppleConfig,
   CacheConfig,
+  ClickHouseConfig,
   CloudinaryConfig,
   DatabaseConfig,
   DevelopmentConfig,
@@ -285,6 +286,17 @@ export const configurationFactory = (): EnvironmentConfig => {
     from_name: process.env.RESEND_FROM_NAME || "Onapulse",
   };
 
+  // ClickHouse Analytics Configuration
+  const clickhouse: ClickHouseConfig = {
+    url: process.env.CLICKHOUSE_URL || "",
+    host: process.env.CLICKHOUSE_HOST || "localhost",
+    port: parseNumber(process.env.CLICKHOUSE_PORT, 8123),
+    username: process.env.CLICKHOUSE_USER || "default",
+    password: process.env.CLICKHOUSE_PASSWORD || "",
+    database: process.env.CLICKHOUSE_DATABASE || "onapulse",
+    request_timeout_ms: parseNumber(process.env.CLICKHOUSE_REQUEST_TIMEOUT_MS, 10000),
+  };
+
   const config: EnvironmentConfig = {
     app,
     jwt,
@@ -304,6 +316,7 @@ export const configurationFactory = (): EnvironmentConfig => {
     github,
     apple,
     resend,
+    clickhouse,
   };
 
   // Validate here rather than through ConfigModule's `validate` option: Nest
