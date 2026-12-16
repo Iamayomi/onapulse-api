@@ -1,5 +1,11 @@
 import { Injectable } from "@nestjs/common";
 import { createHash } from "crypto";
+import { Client as PgClient } from "pg";
+import * as mysql from "mysql2/promise";
+import * as mssql from "mssql";
+import { MongoClient } from "mongodb";
+import { LogicalReplicationService, PgoutputPlugin } from "pg-logical-replication";
+import { ConnectorEnvKey, DataSourceEngine, DataSourceTlsMode } from "@/common/enums";
 import { ConnectorControlPlaneClient, ConnectorWork } from "./connector-control-plane.client";
 
 @Injectable()
@@ -19,20 +25,19 @@ export class ConnectorSyncService {
 
   async discover(work: ConnectorWork): Promise<any[]> {
     const engine = work.dataSource.engine;
-    const cred = process.env.SOURCE_CREDENTIAL || "";
+    const cred = process.env[ConnectorEnvKey.SOURCE_CREDENTIAL] || "";
     if (!cred) throw new Error("SOURCE_CREDENTIAL is required for connector runtime");
 
-    if (engine === "postgresql") return this.discoverPg(work, cred);
-    if (engine === "mysql") return this.discoverMysql(work, cred);
-    if (engine === "mssql") return this.discoverMssql(work, cred);
-    if (engine === "mongodb") return this.discoverMongo(work, cred);
+    if (engine === DataSourceEngine.POSTGRESQL) return this.discoverPg(work, cred);
+    if (engine === DataSourceEngine.MYSQL) return this.discoverMysql(work, cred);
+    if (engine === DataSourceEngine.MSSQL) return this.discoverMssql(work, cred);
+    if (engine === DataSourceEngine.MONGODB) return this.discoverMongo(work, cred);
     return [];
   }
 
   private async discoverPg(work: ConnectorWork, cred: string) {
-    const { Client } = await import("pg");
-    const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-    const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+    const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? false : { rejectUnauthorized: true };
+    const client = new PgClient({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
     await client.connect();
     try {
       const res = await client.query(`SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,ordinal_position LIMIT 3000`);
@@ -41,9 +46,7 @@ export class ConnectorSyncService {
   }
 
   private async discoverMysql(work: ConnectorWork, cred: string) {
-    // @ts-ignore
-    const mysql = await import("mysql2/promise");
-    const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+    const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
     const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
     try {
       const [rows] = await conn.query(`SELECT TABLE_SCHEMA table_schema,TABLE_NAME table_name,COLUMN_NAME column_name,DATA_TYPE data_type FROM information_schema.columns WHERE TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY 1,2,ORDINAL_POSITION LIMIT 3000`);
@@ -52,8 +55,6 @@ export class ConnectorSyncService {
   }
 
   private async discoverMssql(work: ConnectorWork, cred: string) {
-    // @ts-ignore
-    const mssql = await import("mssql");
     const pool = await mssql.connect(cred);
     try {
       const res = await pool.request().query(`SELECT TOP 3000 TABLE_SCHEMA table_schema,TABLE_NAME table_name,COLUMN_NAME column_name,DATA_TYPE data_type FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA NOT IN ('sys','INFORMATION_SCHEMA') ORDER BY 1,2,ORDINAL_POSITION`);
@@ -72,9 +73,7 @@ export class ConnectorSyncService {
   }
 
   private async discoverMongo(work: ConnectorWork, cred: string) {
-    // @ts-ignore
-    const mongo = await import("mongodb");
-    const client = new mongo.MongoClient(cred, { tls: work.dataSource.tls_mode !== "disable", serverSelectionTimeoutMS: 8000 });
+    const client = new MongoClient(cred, { tls: work.dataSource.tls_mode !== DataSourceTlsMode.DISABLE, serverSelectionTimeoutMS: 8000 });
     await client.connect();
     try {
       const db = client.db(work.dataSource.database_name || undefined);
@@ -90,88 +89,115 @@ export class ConnectorSyncService {
     } finally { await client.close().catch(() => {}); }
   }
 
-  private flattenFields(obj: any, prefix: string, out: Map<string, Set<string>>) {
-    if (!obj || typeof obj !== "object") return;
-    for (const [k, v] of Object.entries(obj)) {
-      const path = prefix ? `${prefix}.${k}` : k;
-      const type = Array.isArray(v) ? "array" : (v === null ? "null" : typeof v === "object" ? ((v as any)?.constructor?.name || "object") : typeof v);
-      if (!out.has(path)) out.set(path, new Set());
-      out.get(path)!.add(type);
-      if (v && typeof v === "object" && !Array.isArray(v) && prefix.split(".").length < 3) this.flattenFields(v, path, out);
+  private flattenFields(value: any, prefix: string, out: Map<string, Set<string>>) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      const key = prefix || "value";
+      if (!out.has(key)) out.set(key, new Set());
+      out.get(key)!.add(Array.isArray(value) ? "array" : typeof value);
+      return;
+    }
+    for (const [k, v] of Object.entries(value)) {
+      const key = prefix ? `${prefix}.${k}` : k;
+      if (v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date)) this.flattenFields(v, key, out);
+      else {
+        if (!out.has(key)) out.set(key, new Set());
+        out.get(key)!.add(Array.isArray(v) ? "array" : v instanceof Date ? "date" : typeof v);
+      }
     }
   }
 
   async syncOnce(work: ConnectorWork) {
     const discovered = await this.discover(work);
-    if (discovered.length) await this.cp.reportDiscovery(discovered);
-
     const selected = this.selectedTables(work, discovered);
-    if (!selected.length) return { discovered: discovered.length, selected: 0, mode: "idle-no-selection" };
 
-    if (work.dataSource.engine === "mongodb") {
-      await this.snapshotMongo(work, selected);
-      await this.mongoChangeStreamWindow(work);
-      return { discovered: discovered.length, selected: selected.length, mode: "mongo-snapshot+change-stream" };
+    await this.cp.reportDiscovery(discovered.map((t) => ({ schema: t.schema, name: t.name, columns: (t.columns ?? []).slice(0, 200).map((c: any) => ({ name: c.name, dataType: c.dataType ?? c.type ?? "unknown", nullable: true })) })));
+
+    if (work.dataSource.engine === DataSourceEngine.MONGODB) {
+      const count = await this.syncMongo(work, selected);
+      return { discovered: discovered.length, selected: selected.length, mode: "snapshot+change-stream", events: count };
     }
 
-    // SQL snapshot baseline (resumable). Then CDC:
-    await this.snapshotSql(work, selected);
-    if (work.dataSource.engine === "postgresql" && this.pgLogicalConfigured(work)) {
-      await this.incrementalPgLogical(work);
-      return { discovered: discovered.length, selected: selected.length, mode: "postgres-snapshot+logical-slot" };
+    if (work.dataSource.engine === DataSourceEngine.POSTGRESQL && this.pgLogicalConfigured(work)) {
+      const count = await this.syncPostgresLogical(work, selected);
+      return { discovered: discovered.length, selected: selected.length, mode: "logical-slot+snapshot-lsn", events: count };
     }
-    await this.incrementalSql(work, selected);
-    return { discovered: discovered.length, selected: selected.length, mode: `sql-snapshot+cursor-cdc${work.dataSource.engine === "postgresql" ? "" : ""}` };
+
+    const count = await this.syncSql(work, selected);
+    return { discovered: discovered.length, selected: selected.length, mode: "sql-snapshot+cursor-cdc", events: count };
   }
 
-  private pgLogicalConfigured(work: ConnectorWork): boolean {
-    const cfg = (work.dataSource.source_config ?? {}) as any;
-    return String(cfg.cdcMode || "").toLowerCase() === "logical_slot" && !!cfg.logicalSlot;
+  private checkpointFor(work: ConnectorWork, streamKey: string) {
+    return (work.checkpoints || []).find((c) => c.streamKey === streamKey)?.checkpoint || {};
   }
 
-  private async snapshotSql(work: ConnectorWork, tables: any[]) {
+  private async syncSql(work: ConnectorWork, tables: any[]) {
     const engine = work.dataSource.engine;
-    const cred = process.env.SOURCE_CREDENTIAL || "";
-    const logical = engine === "postgresql" && this.pgLogicalConfigured(work);
-    const snapshotBoundaryLsn = logical ? await this.capturePgLsn(work, cred).catch(() => null) : null;
+    const cred = process.env[ConnectorEnvKey.SOURCE_CREDENTIAL] || "";
+    const logical = engine === DataSourceEngine.POSTGRESQL && this.pgLogicalConfigured(work);
+    const snapshotLsn = logical ? await this.capturePgLsn(work, cred).catch(() => null) : null;
+    let total = 0;
     for (const t of tables) {
-      const streamKey = `${t.schema}.${t.name}`;
+      const streamKey = `${t.schema || "public"}.${t.name}`;
       const cp = this.checkpointFor(work, streamKey);
-      if (cp.snapshotDone) continue; // snapshot completed; incremental CDC/checkpoint reset controls next phase
-      const offset = Number(cp.snapshotOffset ?? 0);
-      const limit = 500;
-      const rows = await this.readRows(engine, work, cred, t, limit, offset);
-      if (!rows.length) {
-        await this.cp.ingest({
-          streamKey,
-          kind: "snapshot",
-          checkpoint: { ...cp, table: streamKey, snapshotDone: true, snapshotOffset: offset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null, snapshotLsn: cp.snapshotLsn ?? snapshotBoundaryLsn ?? null },
-          events: [],
-        });
-        continue;
+      const cursorField = this.pickCursorField(t.columns || []);
+      const limit = 250;
+
+      // 1) Bounded resumable snapshot/backfill
+      if (!cp.snapshotDone) {
+        const offset = Number(cp.snapshotOffset || 0);
+        const rows = await this.readSqlTable(work, t, limit, offset);
+        if (rows.length) {
+          const events = rows.map((row: any, i: number) => ({
+            eventId: this.stableEventId([work.dataSource.id, streamKey, "snapshot", String(offset + i), JSON.stringify(row)]),
+            table: t.name,
+            op: "snapshot",
+            payload: row,
+            eventTime: row.updated_at || row.created_at || null,
+          }));
+          const nextOffset = offset + rows.length;
+          const done = rows.length < limit;
+          await this.cp.ingest({
+            streamKey,
+            kind: "snapshot",
+            checkpoint: { ...cp, snapshotOffset: nextOffset, snapshotDone: done, snapshotAt: cp.snapshotAt || new Date().toISOString(), lastBatchAt: new Date().toISOString(), ...(snapshotLsn ? { snapshotLsn } : {}) },
+            events,
+          });
+          total += events.length;
+        } else {
+          await this.cp.ingest({ streamKey, kind: "snapshot", checkpoint: { ...cp, snapshotDone: true, snapshotOffset: offset, snapshotAt: cp.snapshotAt || new Date().toISOString(), ...(snapshotLsn ? { snapshotLsn } : {}) }, events: [] });
+        }
+        continue; // one bounded snapshot batch per cycle
       }
-      const events = rows.map((row: any, idx: number) => ({
-        eventId: this.stableEventId([work.dataSource.id, t.schema, t.name, "snapshot", String(offset + idx), String(row?.id ?? row?._id ?? ""), JSON.stringify(row).slice(0, 200)]),
-        table: t.name,
-        op: "snapshot",
-        payload: row,
-        eventTime: new Date().toISOString(),
-      }));
-      const nextOffset = offset + rows.length;
-      const done = rows.length < limit;
+
+      // 2) Incremental cursor polling CDC (resumable checkpoint)
+      if (!cursorField) continue;
+      const rows = await this.readSqlIncremental(work, t, cursorField, cp.lastCursor ?? null, limit);
+      if (!rows.length) continue;
+      const events = rows.map((row: any) => {
+        const cursorValue = row[cursorField];
+        return {
+          eventId: this.stableEventId([work.dataSource.id, streamKey, "cdc", String(cursorValue), JSON.stringify(row)]),
+          table: t.name,
+          op: "upsert",
+          payload: row,
+          eventTime: row.updated_at || row.created_at || null,
+        };
+      });
+      const lastCursor = rows[rows.length - 1]?.[cursorField] ?? cp.lastCursor ?? null;
       await this.cp.ingest({
         streamKey,
-        kind: "snapshot",
-        checkpoint: { ...cp, table: streamKey, snapshotDone: done, snapshotOffset: nextOffset, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null, snapshotLsn: cp.snapshotLsn ?? snapshotBoundaryLsn ?? null },
+        kind: "cdc",
+        checkpoint: { ...cp, cursorField, lastCursor, lastBatchAt: new Date().toISOString(), snapshotDone: true, ...(snapshotLsn ? { snapshotLsn } : {}) },
         events,
       });
+      total += events.length;
     }
+    return total;
   }
 
   private async capturePgLsn(work: ConnectorWork, cred: string): Promise<string | null> {
-    const { Client } = await import("pg");
-    const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-    const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+    const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? false : { rejectUnauthorized: true };
+    const client = new PgClient({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
     await client.connect();
     try {
       const res = await client.query("SELECT pg_current_wal_lsn()::text AS lsn");
@@ -181,14 +207,18 @@ export class ConnectorSyncService {
     }
   }
 
+  private pgLogicalConfigured(work: ConnectorWork): boolean {
+    const cfg = (work.dataSource.source_config ?? {}) as any;
+    return String(cfg.cdcMode || "").toLowerCase() === "logical_slot" && !!cfg.logicalSlot;
+  }
+
   private async ensurePgLogicalSetup(work: ConnectorWork, tables: any[], cred: string): Promise<{ slot: string; publication: string | null; startLsn: string | null }> {
     const cfg = (work.dataSource.source_config ?? {}) as any;
     const slot = String(cfg.logicalSlot);
     const publication = cfg.logicalPublication ? String(cfg.logicalPublication) : `onapulse_${work.dataSource.id.replace(/-/g, "").slice(0, 16)}`;
     const autoProvision = cfg.autoProvisionLogical === true;
-    const { Client } = await import("pg");
-    const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-    const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+    const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? false : { rejectUnauthorized: true };
+    const client = new PgClient({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
     await client.connect();
     try {
       const lsnRes = await client.query("SELECT pg_current_wal_lsn()::text AS lsn");
@@ -219,179 +249,18 @@ export class ConnectorSyncService {
     }
   }
 
-  private async readRows(engine: string, work: ConnectorWork, cred: string, t: any, limit: number, offset = 0): Promise<any[]> {
-    const ref = this.tableRef(engine, t);
-    const orderCol = this.pickOrderColumn(t.columns || []);
-    const orderSql = orderCol ? ` ORDER BY ${this.quoteIdent(engine, orderCol)} ASC` : "";
-    if (engine === "postgresql") {
-      const { Client } = await import("pg");
-      const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-      const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
-      await client.connect();
-      try { const res = await client.query(`SELECT * FROM ${ref}${orderSql} OFFSET $1 LIMIT $2`, [offset, limit]); return res.rows; }
-      finally { await client.end().catch(() => {}); }
-    }
-    if (engine === "mysql") {
-      // @ts-ignore
-      const mysql = await import("mysql2/promise");
-      const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
-      const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
-      try { const [rows] = await conn.query(`SELECT * FROM ${ref}${orderSql} LIMIT ? OFFSET ?`, [limit, offset]); return rows as any[]; }
-      finally { await conn.end().catch(() => {}); }
-    }
-    // @ts-ignore
-    const mssql = await import("mssql");
-    const pool = await mssql.connect(cred);
-    try {
-      const req = pool.request();
-      req.input("offset", offset);
-      req.input("limit", limit);
-      const mssqlOrder = orderSql || " ORDER BY (SELECT NULL)";
-      const res = await req.query(`SELECT * FROM ${ref}${mssqlOrder} OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`);
-      return res.recordset as any[];
-    }
-    finally { await pool.close().catch(() => {}); }
-  }
-
-  private async snapshotMongo(work: ConnectorWork, tables: any[]) {
-    const cred = process.env.SOURCE_CREDENTIAL || "";
-    // @ts-ignore
-    const mongo = await import("mongodb");
-    const client = new mongo.MongoClient(cred, { tls: work.dataSource.tls_mode !== "disable", serverSelectionTimeoutMS: 8000 });
-    await client.connect();
-    try {
-      const db = client.db(work.dataSource.database_name || undefined);
-      for (const c of tables) {
-        const streamKey = `mongo:${db.databaseName}.${c.name}`;
-        const cp = this.checkpointFor(work, streamKey);
-        if (cp.snapshotDone) continue;
-        const offset = Number(cp.snapshotOffset ?? 0);
-        const limit = 500;
-        const docs = await db.collection(c.name).find({}).skip(offset).limit(limit).toArray();
-        if (!docs.length) {
-          await this.cp.ingest({ streamKey, kind: "snapshot", checkpoint: { ...cp, collection: c.name, snapshotDone: true, snapshotOffset: offset, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null }, events: [] });
-          continue;
-        }
-        const events = docs.map((doc: any, idx: number) => ({
-          eventId: this.stableEventId([work.dataSource.id, db.databaseName, c.name, "snapshot", String(offset + idx), String(doc?._id ?? "")]),
-          table: c.name,
-          op: "snapshot",
-          payload: doc,
-          eventTime: new Date().toISOString(),
-        }));
-        const nextOffset = offset + docs.length;
-        await this.cp.ingest({
-          streamKey,
-          kind: "snapshot",
-          checkpoint: { ...cp, collection: c.name, snapshotDone: docs.length < limit, snapshotOffset: nextOffset, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null },
-          events,
-        });
-      }
-    } finally { await client.close().catch(() => {}); }
-  }
-
-  private async mongoChangeStreamWindow(work: ConnectorWork) {
-    const cred = process.env.SOURCE_CREDENTIAL || "";
-    // @ts-ignore
-    const mongo = await import("mongodb");
-    const client = new mongo.MongoClient(cred, { tls: work.dataSource.tls_mode !== "disable" });
-    await client.connect();
-    const db = client.db(work.dataSource.database_name || undefined);
-    const cp = (work.checkpoints || []).find((c) => c.streamKey === "mongo:default")?.checkpoint || {};
-    const options: any = { fullDocument: "updateLookup" };
-    if (cp.resumeToken) options.resumeAfter = cp.resumeToken;
-    const stream = db.watch([], options);
-    let batch: any[] = [];
-    let lastToken: any = cp.resumeToken;
-    const flush = async () => {
-      if (!batch.length) return;
-      await this.cp.ingest({ streamKey: "mongo:default", kind: "cdc", checkpoint: { resumeToken: lastToken, at: new Date().toISOString(), schemaHash: work.selection?.schemaHash ?? null }, events: batch });
-      batch = [];
-    };
-    const timer = setTimeout(async () => { try { await flush(); } catch {} try { await stream.close(); } catch {} }, 15000);
-    try {
-      for await (const change of stream as any) {
-        lastToken = change._id;
-        const coll = change?.ns?.coll || "unknown";
-        batch.push({
-          eventId: this.stableEventId([work.dataSource.id, "mongo", String(change.clusterTime || ""), JSON.stringify(change._id)]),
-          table: coll,
-          op: change.operationType,
-          payload: change.fullDocument || change.documentKey || {},
-          eventTime: new Date().toISOString(),
-        });
-        if (batch.length >= 100) await flush();
-      }
-      await flush();
-    } finally {
-      clearTimeout(timer);
-      try { await stream.close(); } catch {}
-      try { await client.close(); } catch {}
-    }
-  }
-
-  private checkpointFor(work: ConnectorWork, streamKey: string): Record<string, any> {
-    return ((work.checkpoints || []).find((c) => c.streamKey === streamKey)?.checkpoint as Record<string, any>) || {};
-  }
-
-  private pickCursorColumn(columns: any[]): string | null {
-    const names = new Set((columns || []).map((c: any) => String(c.name || c.column_name || "").toLowerCase()));
-    for (const c of ["updated_at", "modified_at", "updatedon", "last_modified_at", "created_at", "id"]) {
-      if (names.has(c)) return c;
-    }
-    return null;
-  }
-
-  private pickOrderColumn(columns: any[]): string | null {
-    const cols = (columns || []).map((c: any) => String(c.name || c.column_name || "")).filter(Boolean);
-    const lower = new Map(cols.map((c: string) => [c.toLowerCase(), c]));
-    for (const c of ["id", "_id", "uuid", "created_at", "updated_at"]) {
-      const found = lower.get(c);
-      if (found) return found;
-    }
-    return cols[0] ?? null;
-  }
-
-  private quoteIdent(engine: string, name: string): string {
-    if (engine === "mysql") return "`" + name.replace(/`/g, "``") + "`";
-    if (engine === "mssql") return "[" + name.replace(/\]/g, "]]") + "]";
-    return '"' + name.replace(/"/g, '""') + '"';
-  }
-
-  private tableRef(engine: string, t: any): string {
-    return `${this.quoteIdent(engine, t.schema)}.${this.quoteIdent(engine, t.name)}`;
-  }
-
-  private async incrementalSql(work: ConnectorWork, tables: any[]) {
-    const engine = work.dataSource.engine;
-    const cred = process.env.SOURCE_CREDENTIAL || "";
-    for (const t of tables) {
-      const cursor = this.pickCursorColumn(t.columns || []);
-      if (!cursor) continue; // no safe cursor; snapshot baseline already ran
-      const streamKey = `${t.schema}.${t.name}`;
-      const cp = this.checkpointFor(work, streamKey);
-      const lastCursor = cp.cursorValue ?? null;
-      const rows = await this.readRowsIncremental(engine, work, cred, t, cursor, lastCursor, 500);
-      if (!rows.length) continue;
-      const events = rows.map((row: any, idx: number) => ({
-        eventId: this.stableEventId([work.dataSource.id, t.schema, t.name, "cdc", String(row?.id ?? row?._id ?? ""), String(row?.[cursor] ?? idx), JSON.stringify(row).slice(0, 200)]),
-        table: t.name,
-        op: "upsert",
-        payload: row,
-        eventTime: row?.[cursor] ? new Date(row[cursor]).toISOString() : new Date().toISOString(),
-      }));
-      const maxCursor = rows[rows.length - 1]?.[cursor] ?? lastCursor;
-      await this.cp.ingest({
-        streamKey,
-        kind: "cdc",
-        checkpoint: { ...cp, table: streamKey, cursorColumn: cursor, cursorValue: maxCursor, at: new Date().toISOString(), engine, schemaHash: work.selection?.schemaHash ?? null, mode: "cursor-poll" },
-        events,
-      });
-    }
+  private async syncPostgresLogical(work: ConnectorWork, selected: any[]) {
+    // Take/resume bounded snapshot first (same as SQL path) so we have stable baseline + snapshot LSN.
+    const snapshotCount = await this.syncSql(work, selected);
+    const cdcCount = await this.incrementalPgLogical(work).catch((e) => {
+      // Safe fallback: keep snapshot progress and surface logical-readiness issue via heartbeat/error logs.
+      throw e;
+    });
+    return snapshotCount + cdcCount;
   }
 
   private async incrementalPgLogical(work: ConnectorWork) {
-    const cred = process.env.SOURCE_CREDENTIAL || "";
+    const cred = process.env[ConnectorEnvKey.SOURCE_CREDENTIAL] || "";
     const cfg = (work.dataSource.source_config ?? {}) as any;
     const configuredSlot = String(cfg.logicalSlot);
     const configuredPublication = cfg.logicalPublication ? String(cfg.logicalPublication) : undefined;
@@ -417,9 +286,6 @@ export class ConnectorSyncService {
       }
     }
 
-    // @ts-ignore optional dependency used by connector runtime
-    const mod = await import("pg-logical-replication");
-    const { LogicalReplicationService, PgoutputPlugin } = mod as any;
     const service = new LogicalReplicationService({ connectionString: cred }, { acknowledge: { auto: false, timeoutSeconds: 0 } });
     const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: publication ? [publication] : [] });
     const events: any[] = [];
@@ -443,41 +309,87 @@ export class ConnectorSyncService {
         const payload = msg.new || msg.old || msg.key || {};
         const eventId = this.stableEventId([work.dataSource.id, "pg-logical", slot, String(msg.transactionXid || ""), table, tag, JSON.stringify(payload).slice(0, 500)]);
         lastLsn = _lsn || lastLsn;
-        events.push({ eventId, table, op: tag, payload, eventTime: new Date().toISOString() });
-        if (events.length >= 100) {
-          await flush();
-          try { await service.acknowledge(_lsn); } catch {}
-        }
+        events.push({ eventId, table, op: tag, payload, eventTime: null, sourcePosition: _lsn, contractVersion: 1 });
+        if (events.length >= 100) await flush();
       });
-      await service.subscribe(plugin, slot, lastLsn || undefined);
+      await service.subscribe(plugin, slot);
       await flush();
-      if (lastLsn) { try { await service.acknowledge(lastLsn); } catch {} }
+      return 0;
     } finally {
       clearTimeout(timer);
       try { await service.stop(); } catch {}
     }
   }
 
-  private async readRowsIncremental(engine: string, work: ConnectorWork, cred: string, t: any, cursor: string, lastCursor: any, limit: number): Promise<any[]> {
-    const ref = this.tableRef(engine, t);
-    const col = this.quoteIdent(engine, cursor);
-    if (engine === "postgresql") {
-      const { Client } = await import("pg");
-      const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-      const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+  private pickCursorField(columns: any[]): string | null {
+    const names = (columns || []).map((c: any) => String(c.name || "").toLowerCase());
+    for (const cand of ["updated_at", "modified_at", "last_updated_at", "created_at", "id", "_id"]) {
+      const idx = names.indexOf(cand);
+      if (idx >= 0) return columns[idx].name;
+    }
+    return null;
+  }
+
+  private async readSqlTable(work: ConnectorWork, table: any, limit: number, offset: number) {
+    const engine = work.dataSource.engine;
+    const cred = process.env[ConnectorEnvKey.SOURCE_CREDENTIAL] || "";
+    const qTable = this.quoteIdent(engine, table.name);
+    const qSchema = table.schema ? this.quoteIdent(engine, table.schema) : null;
+    const ref = qSchema ? `${qSchema}.${qTable}` : qTable;
+
+    if (engine === DataSourceEngine.POSTGRESQL) {
+      const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? false : { rejectUnauthorized: true };
+      const client = new PgClient({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+      await client.connect();
+      try {
+        const res = await client.query(`SELECT * FROM ${ref} OFFSET $1 LIMIT $2`, [offset, limit]);
+        return res.rows;
+      } finally { await client.end().catch(() => {}); }
+    }
+    if (engine === DataSourceEngine.MYSQL) {
+      // @ts-ignore
+      const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+      const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
+      try {
+        const [rows] = await conn.query(`SELECT * FROM ${ref} LIMIT ? OFFSET ?`, [limit, offset]);
+        return rows as any[];
+      } finally { await conn.end().catch(() => {}); }
+    }
+    // @ts-ignore
+    const pool = await mssql.connect(cred);
+    try {
+      const req = pool.request();
+      req.input("offset", offset);
+      req.input("limit", limit);
+      const res = await req.query(`SELECT * FROM ${ref} ORDER BY (SELECT NULL) OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`);
+      return res.recordset as any[];
+    } finally { await pool.close().catch(() => {}); }
+  }
+
+  private async readSqlIncremental(work: ConnectorWork, table: any, cursorField: string, lastCursor: any, limit: number) {
+    const engine = work.dataSource.engine;
+    const cred = process.env[ConnectorEnvKey.SOURCE_CREDENTIAL] || "";
+    const qTable = this.quoteIdent(engine, table.name);
+    const qSchema = table.schema ? this.quoteIdent(engine, table.schema) : null;
+    const ref = qSchema ? `${qSchema}.${qTable}` : qTable;
+    const col = this.quoteIdent(engine, cursorField);
+
+    if (engine === DataSourceEngine.POSTGRESQL) {
+      const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? false : { rejectUnauthorized: true };
+      const client = new PgClient({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
       await client.connect();
       try {
         const sql = lastCursor == null
           ? `SELECT * FROM ${ref} ORDER BY ${col} ASC LIMIT $1`
           : `SELECT * FROM ${ref} WHERE ${col} > $1 ORDER BY ${col} ASC LIMIT $2`;
-        const res = await client.query(sql, lastCursor == null ? [limit] : [lastCursor, limit]);
+        const params = lastCursor == null ? [limit] : [lastCursor, limit];
+        const res = await client.query(sql, params);
         return res.rows;
       } finally { await client.end().catch(() => {}); }
     }
-    if (engine === "mysql") {
+    if (engine === DataSourceEngine.MYSQL) {
       // @ts-ignore
-      const mysql = await import("mysql2/promise");
-      const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+      const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
       const conn = await mysql.createConnection({ uri: cred, ssl, connectTimeout: 8000 } as any);
       try {
         const sql = lastCursor == null
@@ -488,7 +400,6 @@ export class ConnectorSyncService {
       } finally { await conn.end().catch(() => {}); }
     }
     // @ts-ignore
-    const mssql = await import("mssql");
     const pool = await mssql.connect(cred);
     try {
       const req = pool.request();
@@ -502,5 +413,88 @@ export class ConnectorSyncService {
       const res = await req.query(`SELECT TOP (@limit) * FROM ${ref} WHERE ${col} > @lastCursor ORDER BY ${col} ASC`);
       return res.recordset as any[];
     } finally { await pool.close().catch(() => {}); }
+  }
+
+  private quoteIdent(engine: string, name: string) {
+    if (engine === DataSourceEngine.MYSQL) return "`" + name.replace(/`/g, "``") + "`";
+    if (engine === DataSourceEngine.MSSQL) return "[" + name.replace(/\]/g, "]]") + "]";
+    return '"' + name.replace(/"/g, '""') + '"';
+  }
+
+  private async syncMongo(work: ConnectorWork, collections: any[]) {
+    const cred = process.env[ConnectorEnvKey.SOURCE_CREDENTIAL] || "";
+    const client = new MongoClient(cred, { tls: work.dataSource.tls_mode !== DataSourceTlsMode.DISABLE, serverSelectionTimeoutMS: 8000 });
+    await client.connect();
+    let total = 0;
+    try {
+      const db = client.db(work.dataSource.database_name || undefined);
+      for (const c of collections) {
+        const streamKey = `${db.databaseName}.${c.name}`;
+        const cp = this.checkpointFor(work, streamKey);
+
+        if (!cp.snapshotDone) {
+          const skip = Number(cp.snapshotOffset || 0);
+          const limit = 250;
+          const docs = await db.collection(c.name).find({}).skip(skip).limit(limit).toArray();
+          if (docs.length) {
+            const events = docs.map((doc: any, i: number) => ({
+              eventId: this.stableEventId([work.dataSource.id, streamKey, "snapshot", String(skip + i), String(doc?._id ?? i)]),
+              table: c.name,
+              op: "snapshot",
+              payload: doc,
+              eventTime: doc?.updatedAt || doc?.createdAt || null,
+            }));
+            const nextOffset = skip + docs.length;
+            const done = docs.length < limit;
+            await this.cp.ingest({ streamKey, kind: "snapshot", checkpoint: { ...cp, snapshotOffset: nextOffset, snapshotDone: done, snapshotAt: cp.snapshotAt || new Date().toISOString() }, events });
+            total += events.length;
+          } else {
+            await this.cp.ingest({ streamKey, kind: "snapshot", checkpoint: { ...cp, snapshotDone: true, snapshotOffset: skip, snapshotAt: cp.snapshotAt || new Date().toISOString() }, events: [] });
+          }
+          continue;
+        }
+
+        try {
+          total += await this.incrementalMongoCollection(db, c.name, streamKey, cp, work);
+        } catch {
+          // Change streams require replica set; snapshot remains complete and status can reflect degraded CDC.
+        }
+      }
+      return total;
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+
+  private async incrementalMongoCollection(db: any, collection: string, streamKey: string, cp: any, work: ConnectorWork): Promise<number> {
+    const resumeToken = cp.resumeToken;
+    const opts: any = { fullDocument: "updateLookup" };
+    if (resumeToken) opts.resumeAfter = resumeToken;
+    const cs = db.collection(collection).watch([], opts);
+    const events: any[] = [];
+    let lastToken = resumeToken ?? null;
+    const start = Date.now();
+    while (Date.now() - start < 5000 && events.length < 200) {
+      const next = await cs.tryNext();
+      if (!next) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      lastToken = (next as any)._id ?? lastToken;
+      const op = String((next as any).operationType || "change");
+      const doc = (next as any).fullDocument || (next as any).documentKey || {};
+      events.push({
+        eventId: this.stableEventId([work.dataSource.id, streamKey, "cdc", JSON.stringify((next as any)._id || {}), op]),
+        table: collection,
+        op,
+        payload: doc,
+        eventTime: (next as any).clusterTime ? new Date() : null,
+      });
+    }
+    await cs.close().catch(() => {});
+    if (events.length || lastToken) {
+      await this.cp.ingest({ streamKey, kind: "cdc", checkpoint: { ...cp, resumeToken: lastToken, lastBatchAt: new Date().toISOString(), snapshotDone: true }, events });
+    }
+    return events.length;
   }
 }

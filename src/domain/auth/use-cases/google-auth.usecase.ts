@@ -16,7 +16,7 @@ import {
 import { GoogleAuthDto } from "@/presentation/auth/dto";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { AuthMetadata, GoogleAuthData } from "../interface/auth.interface";
-import { AuthSecurityService } from "../services/auth-security.service";
+import { EvaluateLoginSecurityUseCase } from "./evaluate-login-security.usecase";
 
 /**
  * GoogleAuthUseCase
@@ -37,13 +37,14 @@ export class GoogleAuthUseCase {
     private readonly jwtService: JwtGenerationService,
     private readonly sessionService: SessionService,
     private readonly googleOauthService: GoogleOauthService,
-    private readonly authSecurity: AuthSecurityService,
+    private readonly evaluateLoginSecurity: EvaluateLoginSecurityUseCase,
   ) {}
 
   async execute(
     data: GoogleAuthDto,
     payload?: AuthMetadata,
   ): Promise<IApiResponse<GoogleAuthData>> {
+    this.logger.entry('Executing GoogleAuthUseCase', { provider: 'google' });
     try {
       const ticketPayload = await this.googleOauthService.verifyIdToken(
         data.id_token,
@@ -140,7 +141,7 @@ export class GoogleAuthUseCase {
       const device_info = payload?.device_info || "google-oauth";
       const ip_address = payload?.ip_address || "unknown";
 
-      const security = await this.authSecurity.evaluateLogin({
+      const security = await this.evaluateLoginSecurity.execute({
         userId: user.id,
         email: user.email,
         ipAddress: ip_address,

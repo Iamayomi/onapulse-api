@@ -33,11 +33,11 @@ export const createNotFoundError = (
   ],
 });
 
-export const createRequiredError = (
+export const createInvalidError = (
   fieldName: string,
   customMessage?: string,
 ): ErrorDefinition => ({
-  message: customMessage || `${fieldName} is required`,
+  message: customMessage || `${fieldName} is invalid`,
   code: "INVALID_ARGUMENT",
   statusCode: 400,
   validationError: [
@@ -94,20 +94,6 @@ export const createUnauthenticatedError = (
   ],
 });
 
-export const createInvalidError = (
-  field: string,
-  message: string,
-): ErrorDefinition => ({
-  message: `Invalid ${field}`,
-  code: "INVALID_ARGUMENT",
-  statusCode: 400,
-  validationError: [
-    {
-      field,
-      message,
-    },
-  ],
-});
 
 export const createInternalError = (
   message: string,

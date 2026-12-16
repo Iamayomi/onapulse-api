@@ -19,6 +19,7 @@ export class GetCurrentUserUseCase {
   async execute(
     data: GetCurrentUserDto,
   ): Promise<IApiResponse<GetCurrentUserData>> {
+    this.logger.entry('Executing GetCurrentUserUseCase', { userId: data.userId });
     try {
       const user = await this.userRepo.findByIdDomain(data.userId);
       if (!user) {

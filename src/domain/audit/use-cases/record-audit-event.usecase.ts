@@ -1,31 +1,26 @@
 import { Injectable } from "@nestjs/common";
 import { StructuredLogger } from "@/common/logging/structured-logger";
 import { AuditEventRepository } from "@/infrastructure/database/audit-event/audit-event.repository";
-import { AuditEvent } from "./entities/audit-event.entity";
-import { RecordAuditEventInput } from "./interface/audit-event.interface";
+import { AuditEvent } from "../entities/audit-event.entity";
+import { RecordAuditEventInput } from "../interface/audit-event.interface";
 
-/**
- * RecordAuditEventService
- * Writes allow-listed audit events for security-sensitive operations.
- *
- * Failure policy: a failed audit write is logged and swallowed so it cannot
- * break the user-facing operation. In production this log should be alerted on,
- * because a gap in the audit trail is a compliance incident.
- */
 @Injectable()
-export class RecordAuditEventService {
-  private readonly logger = new StructuredLogger(RecordAuditEventService.name);
+export class RecordAuditEventUseCase {
+  private readonly logger = new StructuredLogger(RecordAuditEventUseCase.name);
 
-  /** Keys that must never reach the audit trail. */
   private static readonly SENSITIVE_KEY =
     /(pass(word)?|secret|token|credential|connection|api[-_]?key|authorization)/i;
-
-  /** Maximum length kept for a single metadata string value. */
   private static readonly MAX_VALUE_LENGTH = 500;
 
   constructor(private readonly auditEventRepository: AuditEventRepository) {}
 
-  async record(input: RecordAuditEventInput): Promise<void> {
+  async execute(input: RecordAuditEventInput): Promise<void> {
+    this.logger.entry("Executing RecordAuditEventUseCase", {
+      action: input.action,
+      resourceType: input.resource_type ?? null,
+      organizationId: input.organization_id ?? null,
+      actorUserId: input.actor_user_id ?? null,
+    });
     try {
       const event = AuditEvent.create({
         organization_id: input.organization_id ?? null,
@@ -46,9 +41,6 @@ export class RecordAuditEventService {
     }
   }
 
-  /**
-   * Drop secret-looking keys and truncate long values.
-   */
   private sanitize(
     metadata?: Record<string, unknown>,
   ): Record<string, unknown> {
@@ -56,10 +48,10 @@ export class RecordAuditEventService {
 
     const safe: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(metadata)) {
-      if (RecordAuditEventService.SENSITIVE_KEY.test(key)) continue;
+      if (RecordAuditEventUseCase.SENSITIVE_KEY.test(key)) continue;
       safe[key] =
         typeof value === "string"
-          ? value.slice(0, RecordAuditEventService.MAX_VALUE_LENGTH)
+          ? value.slice(0, RecordAuditEventUseCase.MAX_VALUE_LENGTH)
           : value;
     }
     return safe;

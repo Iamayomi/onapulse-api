@@ -15,7 +15,7 @@ import { LoginDto } from "@/presentation/auth/dto";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { AuthMetadata } from "../interface/auth.interface";
 import { LoginData } from "../interface/auth.interface";
-import { AuthSecurityService } from "../services/auth-security.service";
+import { EvaluateLoginSecurityUseCase } from "./evaluate-login-security.usecase";
 
 /**
  * LoginUseCase
@@ -32,13 +32,14 @@ export class LoginUseCase {
     private readonly jwtService: JwtGenerationService,
     private readonly sessionService: SessionService,
     private readonly resendVerification: ResendVerificationUseCase,
-    private readonly authSecurity: AuthSecurityService,
+    private readonly evaluateLoginSecurity: EvaluateLoginSecurityUseCase,
   ) {}
 
   async execute(
     data: LoginDto,
     payload?: AuthMetadata,
   ): Promise<IApiResponse<LoginData>> {
+    this.logger.entry('Executing LoginUseCase', { hasEmail: !!data.email });
     try {
       const { email, password } = data;
       const ip_address = payload?.ip_address;
@@ -104,7 +105,7 @@ export class LoginUseCase {
 
       // Evaluate new-device / new-location signals before persisting the session
       // so "known" reflects the user's prior history.
-      const security = await this.authSecurity.evaluateLogin({
+      const security = await this.evaluateLoginSecurity.execute({
         userId: user.id,
         email: user.email,
         ipAddress: currentIp,

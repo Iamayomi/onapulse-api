@@ -29,6 +29,7 @@ export class RegisterUseCase {
   ) {}
 
   async execute(dto: RegisterDto): Promise<IApiResponse<ResendVerificationData | null>> {
+    this.logger.entry('Executing RegisterUseCase', { method: 'password' });
     try {
       const email = dto.email.trim().toLowerCase();
 

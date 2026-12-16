@@ -1,8 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import {
+  AuditAction,
+  AuditResourceType,
   DataSourceConnectionMode,
   DataSourceEngine,
   DataSourceStatus,
+  DataSourceTlsMode,
 } from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
 import { StructuredLogger } from '@/common/logging/structured-logger';
@@ -10,10 +13,9 @@ import {
   ResponseBuilder,
   createConflictError,
   createInvalidError,
-  createRequiredError,
 } from '@/common/responses';
 import { encryptSecret } from '@/common/utils/secret-crypto.util';
-import { RecordAuditEventService } from '@/domain/audit/record-audit-event.service';
+import { RecordAuditEventUseCase } from '@/domain/audit/use-cases/record-audit-event.usecase';
 import { DataSourceRepository } from '@/infrastructure/database/data-source/data-source.repository';
 import { SourceCredentialRepository } from '@/infrastructure/database/source-credential/source-credential.repository';
 import { toSafeDataSourceView } from '../data-source.mapper';
@@ -31,15 +33,16 @@ export class RegisterDataSourceUseCase {
   constructor(
     private readonly dataSourceRepo: DataSourceRepository,
     private readonly credentialRepo: SourceCredentialRepository,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
   ) {}
 
   async execute(
     input: RegisterDataSourceInput,
   ): Promise<IApiResponse<{ source: DataSourceSafeView }>> {
+    this.logger.entry('Executing RegisterDataSourceUseCase', { organizationId: input.organizationId, actorUserId: input.actorUserId, engine: input.engine, tlsMode: input.tls_mode });
     try {
       const name = input.name?.trim();
-      if (!name) return ResponseBuilder.error(createRequiredError('name'));
+      if (!name) return ResponseBuilder.error(createInvalidError('name', 'Name is required'));
 
       const supported = [
         DataSourceEngine.POSTGRESQL,
@@ -55,9 +58,9 @@ export class RegisterDataSourceUseCase {
 
       if (input.engine === DataSourceEngine.MONGODB) {
         if (!input.credential || !input.credential.trim()) {
-          return ResponseBuilder.error(createRequiredError('credential'));
+          return ResponseBuilder.error(createInvalidError('credential', 'Credential is required for this data source engine'));
         }
-        if (input.tls_mode === 'disable') {
+        if (input.tls_mode === DataSourceTlsMode.DISABLE) {
           return ResponseBuilder.error(
             createInvalidError(
               'tls_mode',
@@ -72,7 +75,7 @@ export class RegisterDataSourceUseCase {
           input.engine === DataSourceEngine.MSSQL) &&
         (!input.credential || !input.credential.trim())
       ) {
-        return ResponseBuilder.error(createRequiredError('credential'));
+        return ResponseBuilder.error(createInvalidError('credential', 'Credential is required for this data source engine'));
       }
 
       const exists = await this.dataSourceRepo.existsActiveName(
@@ -85,7 +88,7 @@ export class RegisterDataSourceUseCase {
         );
       }
 
-      const tlsMode = input.tls_mode === 'disable' ? 'disable' : 'require';
+      const tlsMode = input.tls_mode === DataSourceTlsMode.DISABLE ? DataSourceTlsMode.DISABLE : DataSourceTlsMode.REQUIRE;
       let credentialSecretRef: string | null = null;
 
       if (input.credential && input.credential.trim()) {
@@ -120,11 +123,11 @@ export class RegisterDataSourceUseCase {
         created_by: input.actorUserId,
       });
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
-        action: 'data_source.created',
-        resource_type: 'data_source',
+        action: AuditAction.DATA_SOURCE_CREATED,
+        resource_type: AuditResourceType.DATA_SOURCE,
         resource_id: source.id,
         metadata: {
           name,

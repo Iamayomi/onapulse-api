@@ -14,6 +14,11 @@
  * implements a production-safe polling CDC baseline and real Mongo Change Streams when available.
  */
 import { createHash } from "crypto";
+import { Client as PgClient } from "pg";
+import * as mysql from "mysql2/promise";
+import * as mssql from "mssql";
+import { MongoClient } from "mongodb";
+import { DataSourceTlsMode } from "@/common/enums";
 
 type Work = {
   connectorId: string;
@@ -40,252 +45,192 @@ async function post(path: string, body: any) {
   return json;
 }
 
-async function heartbeat(agentVersion: string, lastErrorCode?: string|null) {
-  await post(`/connectors/${CONNECTOR_ID}/heartbeat`, { connectorCredential: CONNECTOR_CREDENTIAL, agentVersion, lastErrorCode: lastErrorCode ?? null, capabilities: { engines: ["postgresql","mysql","mssql","mongodb"], mode: "polling+mongo-changestream" } });
+async function heartbeat(meta: any = {}) {
+  return post(`/connectors/${CONNECTOR_ID}/heartbeat`, { connectorCredential: CONNECTOR_CREDENTIAL, version: "0.1.0-agent", ...meta });
 }
 
 async function getWork(): Promise<Work> {
-  const json = await post(`/connectors/${CONNECTOR_ID}/work`, { connectorCredential: CONNECTOR_CREDENTIAL });
-  return json.data.work as Work;
+  const res = await post(`/connectors/${CONNECTOR_ID}/work`, { connectorCredential: CONNECTOR_CREDENTIAL });
+  return res.data.work as Work;
 }
 
-function stableEventId(parts: string[]) { return createHash("sha256").update(parts.join("|")).digest("hex"); }
-
-function applySelection(tables: any[], selected: any[]): any[] {
-  // Default to no customer data replication until the customer confirms a selection.
-  if (!selected || selected.length === 0) return [];
-  const wanted = new Set(selected.map((t:any)=>String(t.name || t.table || t)).filter(Boolean));
-  return tables.filter(t => wanted.has(t.name));
+async function sendEvents(payload: { streamKey: string; kind: "snapshot"|"cdc"; checkpoint?: any; events: any[] }) {
+  return post(`/connectors/${CONNECTOR_ID}/events`, { connectorCredential: CONNECTOR_CREDENTIAL, ...payload });
+}
+async function sendDiscovery(discoveredSchema: any[]) {
+  return post(`/connectors/${CONNECTOR_ID}/discovery`, { connectorCredential: CONNECTOR_CREDENTIAL, discoveredSchema });
 }
 
-async function discoverAndReport(work: Work) {
-  const engine = work.dataSource.engine;
-  let schema: any[] = [];
-  if (engine === "postgresql") schema = await discoverPg(work);
-  else if (engine === "mysql") schema = await discoverMysql(work);
-  else if (engine === "mssql") schema = await discoverMssql(work);
-  else if (engine === "mongodb") schema = await discoverMongo(work);
-  if (schema.length) await post(`/connectors/${CONNECTOR_ID}/discovery`, { connectorCredential: CONNECTOR_CREDENTIAL, discoveredSchema: schema });
-  return schema;
-}
+function stableId(parts: string[]) { return createHash("sha256").update(parts.join("|")).digest("hex"); }
+function normalizeSsl(tlsMode: string) { return tlsMode === DataSourceTlsMode.DISABLE ? false : { rejectUnauthorized: true }; }
 
-async function discoverPg(work: Work) {
-  const { Client } = await import("pg");
-  const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-  const client = new Client({ connectionString: SOURCE_CREDENTIAL, ssl });
+async function discoverPostgres(work: Work) {
+  const ssl = normalizeSsl(work.dataSource.tls_mode);
+  const client = new PgClient({ connectionString: SOURCE_CREDENTIAL, ssl, connectionTimeoutMillis: 8000 });
   await client.connect();
   try {
     const res = await client.query(`SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,ordinal_position LIMIT 2000`);
     const map = new Map<string, any>();
-    for (const r of res.rows) { const k=r.table_schema+"."+r.table_name; if(!map.has(k)) map.set(k,{schema:r.table_schema,name:r.table_name,columns:[]}); map.get(k).columns.push({name:r.column_name,dataType:r.data_type}); }
+    for (const r of res.rows) {
+      const key = `${r.table_schema}.${r.table_name}`;
+      if (!map.has(key)) map.set(key, { schema: r.table_schema, name: r.table_name, columns: [] });
+      map.get(key).columns.push({ name: r.column_name, dataType: r.data_type });
+    }
     return Array.from(map.values());
-  } finally { await client.end().catch(()=>{}); }
+  } finally { await client.end().catch(() => {}); }
 }
+
 async function discoverMysql(work: Work) {
-  // @ts-ignore
-  const mysql = await import("mysql2/promise");
-  const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
-  const conn = await mysql.createConnection({ uri: SOURCE_CREDENTIAL, ssl } as any);
+  const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+  const conn = await mysql.createConnection({ uri: SOURCE_CREDENTIAL, ssl, connectTimeout: 8000 } as any);
   try {
     const [rows] = await conn.query(`SELECT TABLE_SCHEMA table_schema,TABLE_NAME table_name,COLUMN_NAME column_name,DATA_TYPE data_type FROM information_schema.columns WHERE TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY 1,2,ORDINAL_POSITION LIMIT 2000`);
     const map = new Map<string, any>();
-    for (const r of rows as any[]) { const k=r.table_schema+"."+r.table_name; if(!map.has(k)) map.set(k,{schema:r.table_schema,name:r.table_name,columns:[]}); map.get(k).columns.push({name:r.column_name,dataType:r.data_type}); }
+    for (const r of rows as any[]) {
+      const key = `${r.table_schema}.${r.table_name}`;
+      if (!map.has(key)) map.set(key, { schema: r.table_schema, name: r.table_name, columns: [] });
+      map.get(key).columns.push({ name: r.column_name, dataType: r.data_type });
+    }
     return Array.from(map.values());
-  } finally { await conn.end().catch(()=>{}); }
+  } finally { await conn.end().catch(() => {}); }
 }
-async function discoverMssql(work: Work) {
-  // @ts-ignore
-  const mssql = await import("mssql");
+
+async function discoverMssql(_work: Work) {
   const pool = await mssql.connect(SOURCE_CREDENTIAL);
   try {
     const res = await pool.request().query(`SELECT TOP 2000 TABLE_SCHEMA table_schema,TABLE_NAME table_name,COLUMN_NAME column_name,DATA_TYPE data_type FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA NOT IN ('sys','INFORMATION_SCHEMA') ORDER BY 1,2,ORDINAL_POSITION`);
     const map = new Map<string, any>();
-    for (const r of res.recordset as any[]) { const k=r.table_schema+"."+r.table_name; if(!map.has(k)) map.set(k,{schema:r.table_schema,name:r.table_name,columns:[]}); map.get(k).columns.push({name:r.column_name,dataType:r.data_type}); }
+    for (const r of res.recordset as any[]) {
+      const key = `${r.table_schema}.${r.table_name}`;
+      if (!map.has(key)) map.set(key, { schema: r.table_schema, name: r.table_name, columns: [] });
+      map.get(key).columns.push({ name: r.column_name, dataType: r.data_type });
+    }
     return Array.from(map.values());
-  } finally { await pool.close().catch(()=>{}); }
+  } finally { await pool.close().catch(() => {}); }
 }
+
 async function discoverMongo(work: Work) {
-  // @ts-ignore
-  const mongo = await import("mongodb");
-  const client = new mongo.MongoClient(SOURCE_CREDENTIAL, { tls: work.dataSource.tls_mode !== "disable", serverSelectionTimeoutMS: 8000 });
+  const client = new MongoClient(SOURCE_CREDENTIAL, { tls: work.dataSource.tls_mode !== DataSourceTlsMode.DISABLE, serverSelectionTimeoutMS: 8000 });
   await client.connect();
   try {
     const db = client.db(work.dataSource.database_name || undefined);
     const cols = await db.listCollections({}, { nameOnly: true }).toArray();
-    const out: any[] = [];
-    for (const c of cols.slice(0, 100)) {
-      const sample = await db.collection(c.name).find({}).limit(20).toArray();
-      const fields = new Map<string, Set<string>>();
-      for (const doc of sample) flattenFields(doc, "", fields);
-      out.push({ schema: db.databaseName, name: c.name, columns: Array.from(fields.entries()).map(([name, types])=>({name, dataType: Array.from(types).join("|")})) , observed: true });
-    }
-    return out;
-  } finally { await client.close().catch(()=>{}); }
-}
-function flattenFields(obj: any, prefix: string, out: Map<string, Set<string>>) {
-  if (!obj || typeof obj !== "object") return;
-  for (const [k,v] of Object.entries(obj)) {
-    const path = prefix ? `${prefix}.${k}` : k;
-    const type = Array.isArray(v) ? "array" : (v === null ? "null" : typeof v === "object" ? (v?.constructor?.name || "object") : typeof v);
-    if (!out.has(path)) out.set(path, new Set());
-    out.get(path)!.add(type);
-    if (v && typeof v === "object" && !Array.isArray(v) && prefix.split('.').length < 3) flattenFields(v, path, out);
-  }
+    return cols.slice(0, 200).map((c) => ({ schema: db.databaseName, name: c.name, columns: [] }));
+  } finally { await client.close().catch(() => {}); }
 }
 
-async function snapshotSql(work: Work, engine: "postgresql"|"mysql"|"mssql", tables: any[]) {
-  const selected = applySelection(tables, work.selection.selectedTables);
-  for (const t of selected) {
-    const rows = await readRows(engine, work, t, 500);
-    const events = rows.map((row: any, idx: number) => ({
-      eventId: stableEventId([work.dataSource.id, t.schema, t.name, "snapshot", String(row?.id ?? row?._id ?? idx), JSON.stringify(row).slice(0, 200)]),
-      table: t.name,
-      op: "snapshot",
-      payload: row,
-      eventTime: new Date().toISOString(),
-    }));
-    if (events.length) {
-      await post(`/connectors/${CONNECTOR_ID}/events`, {
-        connectorCredential: CONNECTOR_CREDENTIAL,
-        streamKey: `${t.schema}.${t.name}`,
-        kind: "snapshot",
-        checkpoint: { table: `${t.schema}.${t.name}`, offset: events.length, at: new Date().toISOString() },
-        events,
-      });
-    }
-  }
+function selectedTables(work: Work, discovered: any[]) {
+  const selected = (work.selection?.selectedTables || []) as any[];
+  if (!selected.length) return [];
+  const names = new Set(selected.map((t: any) => t.name || t.table || t));
+  return discovered.filter((t) => names.has(t.name));
 }
 
-async function readRows(engine: string, work: Work, t: any, limit: number): Promise<any[]> {
-  if (engine === "postgresql") {
-    const { Client } = await import("pg");
-    const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
-    const client = new Client({ connectionString: SOURCE_CREDENTIAL, ssl });
+async function snapshotSql(work: Work, tables: any[]) {
+  let total = 0;
+  for (const t of tables) {
+    const streamKey = `${t.schema || "public"}.${t.name}`;
+    const cp = work.checkpoints.find((c) => c.streamKey === streamKey)?.checkpoint || {};
+    if (cp.snapshotDone) continue;
+    const rows = await readSqlRows(work, t, 100);
+    const events = rows.map((row: any, i: number) => ({ eventId: stableId([work.dataSource.id, streamKey, String(cp.snapshotOffset||0), String(i), JSON.stringify(row).slice(0,200)]), table: t.name, op: "snapshot", payload: row, eventTime: row.updated_at || row.created_at || null }));
+    await sendEvents({ streamKey, kind: "snapshot", checkpoint: { ...cp, snapshotDone: true, snapshotOffset: (cp.snapshotOffset||0) + rows.length, snapshotAt: new Date().toISOString() }, events });
+    total += events.length;
+  }
+  return total;
+}
+
+async function readSqlRows(work: Work, t: any, limit: number) {
+  if (work.dataSource.engine === "postgresql") {
+    const ssl = normalizeSsl(work.dataSource.tls_mode);
+    const client = new PgClient({ connectionString: SOURCE_CREDENTIAL, ssl, connectionTimeoutMillis: 8000 });
     await client.connect();
     try { const res = await client.query(`SELECT * FROM "${t.schema}"."${t.name}" LIMIT $1`, [limit]); return res.rows; }
-    finally { await client.end().catch(()=>{}); }
+    finally { await client.end().catch(() => {}); }
   }
-  if (engine === "mysql") {
-    // @ts-ignore
-    const mysql = await import("mysql2/promise");
-    const ssl = work.dataSource.tls_mode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
-    const conn = await mysql.createConnection({ uri: SOURCE_CREDENTIAL, ssl } as any);
+  if (work.dataSource.engine === "mysql") {
+    const ssl = work.dataSource.tls_mode === DataSourceTlsMode.DISABLE ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
+    const conn = await mysql.createConnection({ uri: SOURCE_CREDENTIAL, ssl, connectTimeout: 8000 } as any);
     try { const [rows] = await conn.query(`SELECT * FROM \`${t.schema}\`.\`${t.name}\` LIMIT ?`, [limit]); return rows as any[]; }
-    finally { await conn.end().catch(()=>{}); }
+    finally { await conn.end().catch(() => {}); }
   }
-  // mssql
-  // @ts-ignore
-  const mssql = await import("mssql");
   const pool = await mssql.connect(SOURCE_CREDENTIAL);
   try { const res = await pool.request().query(`SELECT TOP (${limit}) * FROM [${t.schema}].[${t.name}]`); return res.recordset as any[]; }
-  finally { await pool.close().catch(()=>{}); }
+  finally { await pool.close().catch(() => {}); }
 }
 
-async function snapshotMongo(work: Work, collections: any[]) {
-  const selected = applySelection(collections, work.selection.selectedTables);
-  // @ts-ignore
-  const mongo = await import("mongodb");
-  const client = new mongo.MongoClient(SOURCE_CREDENTIAL, { tls: work.dataSource.tls_mode !== "disable", serverSelectionTimeoutMS: 8000 });
+async function mongoSnapshotAndStream(work: Work, collections: any[]) {
+  const client = new MongoClient(SOURCE_CREDENTIAL, { tls: work.dataSource.tls_mode !== DataSourceTlsMode.DISABLE });
   await client.connect();
   try {
     const db = client.db(work.dataSource.database_name || undefined);
-    for (const c of selected) {
-      const cursor = db.collection(c.name).find({}).limit(500);
-      const docs = await cursor.toArray();
-      const events = docs.map((doc: any, idx: number) => ({
-        eventId: stableEventId([work.dataSource.id, db.databaseName, c.name, "snapshot", String(doc?._id ?? idx)]),
-        table: c.name,
-        op: "snapshot",
-        payload: doc,
-        eventTime: new Date().toISOString(),
-      }));
-      if (events.length) {
-        await post(`/connectors/${CONNECTOR_ID}/events`, {
-          connectorCredential: CONNECTOR_CREDENTIAL,
-          streamKey: `mongo:${db.databaseName}.${c.name}`,
-          kind: "snapshot",
-          checkpoint: { collection: c.name, offset: events.length, at: new Date().toISOString() },
-          events,
-        });
+    for (const c of collections) {
+      const streamKey = `${db.databaseName}.${c.name}`;
+      const cp = work.checkpoints.find((x) => x.streamKey === streamKey)?.checkpoint || {};
+      if (!cp.snapshotDone) {
+        const docs = await db.collection(c.name).find({}).limit(100).toArray();
+        const events = docs.map((doc: any, i: number) => ({ eventId: stableId([work.dataSource.id, streamKey, "snapshot", String(i), String(doc._id)]), table: c.name, op: "snapshot", payload: doc, eventTime: doc.updatedAt || doc.createdAt || null }));
+        await sendEvents({ streamKey, kind: "snapshot", checkpoint: { ...cp, snapshotDone: true, snapshotOffset: docs.length, snapshotAt: new Date().toISOString() }, events });
+        log("mongo snapshot sent", { collection: c.name, count: events.length });
+      }
+      try {
+        const opts: any = {};
+        if (cp.resumeToken) opts.resumeAfter = cp.resumeToken;
+        const cs = db.collection(c.name).watch([], opts);
+        let count = 0;
+        while (count < 100) {
+          const next = await (cs as any).tryNext();
+          if (!next) break;
+          const token = (next as any)._id;
+          const doc = (next as any).fullDocument || (next as any).documentKey || {};
+          await sendEvents({ streamKey, kind: "cdc", checkpoint: { ...cp, snapshotDone: true, resumeToken: token, lastEventAt: new Date().toISOString() }, events: [{ eventId: stableId([work.dataSource.id, streamKey, "cdc", JSON.stringify(token)]), table: c.name, op: (next as any).operationType || "change", payload: doc, eventTime: new Date().toISOString() }] });
+          count++;
+        }
+        await cs.close();
+        if (count) log("mongo cdc sent", { collection: c.name, count });
+      } catch (e: any) {
+        err("mongo change stream unavailable (needs replica set); snapshot only", { collection: c.name, message: e?.message });
       }
     }
-  } finally {
-    await client.close().catch(() => {});
-  }
+  } finally { await client.close().catch(() => {}); }
 }
 
-async function runMongoCdc(work: Work) {
-  // @ts-ignore
-  const mongo = await import("mongodb");
-  const client = new mongo.MongoClient(SOURCE_CREDENTIAL, { tls: work.dataSource.tls_mode !== "disable" });
-  await client.connect();
-  const db = client.db(work.dataSource.database_name || undefined);
-  const cp = work.checkpoints.find(c => c.streamKey === 'mongo:default')?.checkpoint || {};
-  const options: any = { fullDocument: "updateLookup" };
-  if (cp.resumeToken) options.resumeAfter = cp.resumeToken;
-  const stream = db.watch([], options);
-  let batch: any[] = [];
-  let lastToken: any = cp.resumeToken;
-  const flush = async () => {
-    if (!batch.length) return;
-    await post(`/connectors/${CONNECTOR_ID}/events`, { connectorCredential: CONNECTOR_CREDENTIAL, streamKey: 'mongo:default', kind: 'cdc', checkpoint: { resumeToken: lastToken, at: new Date().toISOString() }, events: batch });
-    batch = [];
-  };
-  const windowMs = Math.min(POLL_MS, 15000);
-  const timer = setTimeout(async () => { try { await flush(); } catch {} try { await stream.close(); } catch {} }, windowMs);
-  try {
-    for await (const change of stream) {
-      lastToken = (change as any)._id;
-      const coll = ((change as any).ns && (change as any).ns.coll) || 'unknown';
-      batch.push({
-        eventId: stableEventId([work.dataSource.id, 'mongo', String((change as any).clusterTime || ''), JSON.stringify((change as any)._id)]),
-        table: coll,
-        op: (change as any).operationType,
-        payload: (change as any).fullDocument || (change as any).documentKey || {},
-        eventTime: new Date().toISOString(),
-      });
-      if (batch.length >= 100) await flush();
-    }
-    await flush();
-  } finally {
-    clearTimeout(timer);
-    try { await stream.close(); } catch {}
-    try { await client.close(); } catch {}
-  }
-}
-
-async function main() {
+async function loop() {
   if (!CONNECTOR_ID || !CONNECTOR_CREDENTIAL || !SOURCE_CREDENTIAL) {
-    throw new Error("CONNECTOR_ID, CONNECTOR_CREDENTIAL, SOURCE_CREDENTIAL env vars are required");
+    throw new Error("CONNECTOR_ID, CONNECTOR_CREDENTIAL, SOURCE_CREDENTIAL are required");
   }
-  log("connector agent starting", { api: API, connectorId: CONNECTOR_ID });
+  await heartbeat({ phase: "boot" });
+  log("connector agent started", { connectorId: CONNECTOR_ID, api: API });
+
   while (true) {
     try {
-      await heartbeat("connector-agent/0.1.0", null);
       const work = await getWork();
-      if (work.instructions.mode === "paused") { log("paused"); await sleep(POLL_MS); continue; }
-      const schema = await discoverAndReport(work);
-      if (work.dataSource.engine === 'mongodb') {
-        if (work.instructions.requiresSnapshot) {
-          await snapshotMongo(work, schema);
-        }
-        await runMongoCdc(work); // runs for a window then loops
+      if (work.instructions?.mode === "paused") { await new Promise((r) => setTimeout(r, POLL_MS)); continue; }
+
+      let discovered: any[] = [];
+      if (work.dataSource.engine === "postgresql") discovered = await discoverPostgres(work);
+      else if (work.dataSource.engine === "mysql") discovered = await discoverMysql(work);
+      else if (work.dataSource.engine === "mssql") discovered = await discoverMssql(work);
+      else if (work.dataSource.engine === "mongodb") discovered = await discoverMongo(work);
+
+      await sendDiscovery(discovered.map((t) => ({ schema: t.schema, name: t.name, columns: (t.columns||[]).map((c: any) => ({ name: c.name, dataType: c.dataType, nullable: true })) })));
+      const selected = selectedTables(work, discovered);
+      log("work received", { engine: work.dataSource.engine, discovered: discovered.length, selected: selected.length });
+
+      if (work.dataSource.engine === "mongodb") {
+        await mongoSnapshotAndStream(work, selected);
       } else {
-        const engine = work.dataSource.engine as any;
-        const tables = applySelection(schema, work.selection.selectedTables);
-        if (work.instructions.requiresSnapshot) {
-          await snapshotSql(work, engine, tables);
-        }
-        // Polling CDC baseline: re-snapshot small batches by selected table (idempotent by eventId). Native log CDC is connector-specific.
-        await snapshotSql(work, engine, tables.slice(0, 10));
+        const n = await snapshotSql(work, selected);
+        log("sql snapshot batch", { count: n });
       }
-      await heartbeat("connector-agent/0.1.0", null);
+
+      await heartbeat({ phase: "idle", lastSyncAt: new Date().toISOString() });
     } catch (e: any) {
-      err("cycle failed", { error: e?.message || String(e) });
-      try { await heartbeat("connector-agent/0.1.0", "CONNECTOR_CYCLE_FAILED"); } catch {}
+      err("agent loop error", { message: e?.message, code: e?.code });
+      try { await heartbeat({ lastError: e?.code || "AGENT_ERROR" }); } catch {}
     }
-    await sleep(POLL_MS);
+    await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }
-function sleep(ms:number){ return new Promise(r=>setTimeout(r,ms)); }
-main().catch((e)=>{ err("fatal", { error: e?.message || String(e) }); process.exit(1); });
+
+loop().catch((e) => { err("fatal", { message: e?.message }); process.exit(1); });

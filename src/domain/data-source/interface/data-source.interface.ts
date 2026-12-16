@@ -3,6 +3,7 @@ import {
   DataSourceConnectionMode,
   DataSourceEngine,
   DataSourceStatus,
+  DataSourceTlsMode,
 } from "@/common";
 
 export interface RegisterDataSourceInput {
@@ -14,7 +15,7 @@ export interface RegisterDataSourceInput {
   host?: string;
   port?: number;
   database_name?: string;
-  tls_mode?: "require" | "disable";
+  tls_mode?: DataSourceTlsMode;
   /** Secret connection string/credential. Accepted at creation only; never returned. */
   credential?: string;
   /** Engine-specific, versioned options (no plaintext secrets). */
@@ -32,7 +33,7 @@ export interface DataSourceSafeView {
   host: string | null;
   port: number | null;
   database_name: string | null;
-  tls_mode: string;
+  tls_mode: DataSourceTlsMode | string;
   connector_id: string | null;
   last_tested_at: Date | null;
   last_connected_at: Date | null;

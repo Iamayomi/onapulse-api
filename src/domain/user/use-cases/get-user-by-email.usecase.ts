@@ -19,6 +19,7 @@ export class GetUserByEmailUseCase {
   async execute(
     data: GetUserByEmailDto,
   ): Promise<IApiResponse<GetUserByEmailData>> {
+    this.logger.entry('Executing GetUserByEmailUseCase', { hasEmail: !!data.email });
     try {
       const user = await this.userRepo.findByEmail(data.email);
       if (!user) {

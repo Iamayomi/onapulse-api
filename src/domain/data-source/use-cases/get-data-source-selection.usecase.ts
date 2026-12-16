@@ -19,6 +19,7 @@ export class GetDataSourceSelectionUseCase {
     organizationId: string,
     dataSourceId: string,
   ): Promise<IApiResponse<{ selection: unknown }>> {
+    this.logger.entry('Executing GetDataSourceSelectionUseCase', { organizationId, dataSourceId });
     try {
       const source = await this.dataSourceRepo.findByIdForOrg(
         dataSourceId,

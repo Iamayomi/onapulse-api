@@ -8,9 +8,8 @@ import {
   createInvalidError,
   createNotFoundError,
   createPermissionDeniedError,
-  createRequiredError,
 } from "@/common/responses";
-import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { RecordAuditEventUseCase } from "@/domain/audit/use-cases/record-audit-event.usecase";
 import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
 import { UserRepository } from "@/infrastructure/database/user/user.repository";
 import { OrganizationMembership } from "../entities/organization-membership.entity";
@@ -39,12 +38,13 @@ export class AddOrganizationMemberUseCase {
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly userRepo: UserRepository,
     private readonly policy: OrganizationPolicy,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
   ) {}
 
   async execute(
     input: AddOrganizationMemberInput,
   ): Promise<IApiResponse<MembershipMutationData>> {
+    this.logger.entry('Executing AddOrganizationMemberUseCase', { organizationId: input.organizationId, actorUserId: input.actorUserId, role: input.role });
     try {
       const actor = await this.membershipRepo.findActiveMembershipDomain(
         input.organizationId,
@@ -74,7 +74,7 @@ export class AddOrganizationMemberUseCase {
 
       const email = input.email?.trim().toLowerCase();
       if (!email) {
-        return ResponseBuilder.error(createRequiredError("email"));
+        return ResponseBuilder.error(createInvalidError("email", "Email is required"));
       }
 
       const user = await this.userRepo.findByEmail(email);
@@ -118,7 +118,7 @@ export class AddOrganizationMemberUseCase {
             }),
           );
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
         action: "membership.added",

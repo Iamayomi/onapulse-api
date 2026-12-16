@@ -3,7 +3,7 @@
   "paths": {
     "/api/v1/auth/login": {
       "post": {
-        "description": "\n    **User Login Flow**\n\n    Authenticates user with email and password, returns JWT tokens.\n\n    **Process:**\n    1. Validates email format and password presence\n    2. Looks up user by email\n    3. Verifies password hash\n    4. Checks account status (active, pending verification, suspended)\n    5. Generates access + refresh tokens\n    6. Creates session with device tracking\n    7. Returns user data and tokens\n\n    **Token Usage:**\n    - `access_token`: Include in `Authorization: Bearer <token>` header\n    - `refresh_token`: Use to obtain new access token when expired\n\n    **Account Status Handling:**\n    - `pending_verification`: Login allowed, but email verification required\n    - `active`: Full access\n    - `suspended`: Login blocked\n    - `inactive`: Login blocked\n\n    **Security:**\n    - Failed login attempts are logged\n    - Session tracks device info and IP address\n    - Tokens are blacklisted on logout\n\n    **Error Handling:**\n    - `400`: Validation errors\n    - `401`: Invalid credentials\n    - `403`: Account suspended or locked\n    - `500`: Internal server error\n    ",
+        "description": "\n**User Login Flow**\n\nAuthenticates a user with email/password and returns Onapulse session tokens.\n\n**Process:**\n1. Validates request payload (email format, required password)\n2. Looks up the user by normalized email\n3. Verifies the password hash\n4. Checks account status and sign-in eligibility\n5. Issues access + refresh tokens\n6. Creates a session (device/IP metadata captured when available)\n7. Returns the user profile and token pair\n\n**Request Notes:**\n- `device_id` / `device_name` are optional client metadata for device/security context\n- Do not send biometric data; only a stable client-generated device identifier\n\n**Token Usage:**\n- `access_token`: send in `Authorization: Bearer <token>` for protected endpoints\n- `refresh_token`: call `POST /auth/refresh` when the access token expires\n\n**Account Status Handling:**\n- `active`: login succeeds\n- `pending_verification`: login may succeed but verification is still required by product flow\n- `suspended` / `inactive`: login is blocked\n\n**Security:**\n- Failed auth attempts are handled without leaking sensitive details\n- Sessions can be invalidated on logout\n- Token values should never be logged\n\n**Error Handling:**\n- `400`: Validation error (invalid payload)\n- `401`: Invalid credentials\n- `403`: Account not allowed to sign in (suspended/locked/inactive)\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_login",
         "parameters": [],
         "requestBody": {
@@ -12,6 +12,17 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/LoginDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Email/password login",
+                  "value": {
+                    "email": "user@example.com",
+                    "password": "Password123!",
+                    "device_id": "d7a2f6d0-6f2a-4d8d-9a2b-0d6f8b2c1a11",
+                    "device_name": "Chrome on macOS"
+                  }
+                }
               }
             }
           }
@@ -28,50 +39,35 @@
                     "message": "Login successful",
                     "data": {
                       "user": {
-                        "id": "uuid",
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
                         "email": "user@example.com",
-                        "roles": [
-                          "user"
-                        ],
+                        "name": "John Doe",
                         "status": "active",
                         "email_verified": true,
-                        "phone_verified": false
+                        "created_at": "2024-01-01T00:00:00.000Z",
+                        "updated_at": "2024-01-01T00:00:00.000Z"
                       },
                       "tokens": {
-                        "access_token": "eyJ...",
-                        "refresh_token": "eyJ...",
-                        "expires_in": 86400,
+                        "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                        "refresh_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                        "expires_in": 900,
                         "token_type": "Bearer"
-                      },
-                      "session_id": "sess_..."
-                    }
+                      }
+                    },
+                    "timestamp": "2024-01-01T00:00:00.000Z"
                   }
                 }
               }
             }
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Validation error (missing/invalid fields)"
           },
           "401": {
             "description": "Invalid email or password"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Account is suspended, inactive, or locked"
           },
           "404": {
             "description": "Not Found",
@@ -114,14 +110,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -142,7 +131,7 @@
     },
     "/api/v1/auth/register": {
       "post": {
-        "description": "\n    **Email/password registration**\n\n    Creates a local account (status = pending_verification) and sends a 6-letter\n    email verification code.\n\n    - If the email is new: creates the user and returns an OTP reference.\n    - If the email exists but is not verified: re-sends a verification code.\n    - If the email is already verified: returns a conflict.\n    ",
+        "description": "\n**User Registration Flow**\n\nCreates a new local (email/password) account and starts email verification.\n\n**Process:**\n1. Validates registration payload (email format, password rules)\n2. Normalizes email and checks for existing accounts\n3. Hashes the password securely\n4. Creates the user in the pending/unverified state (per auth flow)\n5. Generates and sends an email verification OTP\n6. Returns the created user view and session tokens (per configured flow)\n\n**What Happens Next:**\n1. User receives a verification OTP by email\n2. Frontend calls `POST /auth/verify-email`\n3. Account becomes verified/active and onboarding can continue\n\n**Validation Rules:**\n- `email`: must be a valid email address\n- `password`: 8-128 characters\n\n**Security:**\n- Passwords are never stored in plain text\n- Verification OTPs are time-limited and attempt-limited\n- API responses avoid unnecessary sensitive details\n\n**Error Handling:**\n- `400`: Validation error (invalid payload)\n- `409`: Email already registered\n- `429`: Too many requests / OTP throttling (if enforced)\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_register",
         "parameters": [],
         "requestBody": {
@@ -151,23 +140,54 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RegisterDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Register with email and password",
+                  "value": {
+                    "email": "user@example.com",
+                    "password": "Password123!"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "Registration successful, verification code sent"
-          },
-          "400": {
-            "description": "Bad Request",
+            "description": "Registration successful (verification may be required)",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "example": {
+                    "success": true,
+                    "statusCode": 201,
+                    "message": "User registered successfully",
+                    "data": {
+                      "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "user@example.com",
+                        "name": null,
+                        "status": "pending_verification",
+                        "email_verified": false,
+                        "created_at": "2024-01-01T00:00:00.000Z",
+                        "updated_at": "2024-01-01T00:00:00.000Z"
+                      },
+                      "tokens": {
+                        "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                        "refresh_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                        "expires_in": 900,
+                        "token_type": "Bearer"
+                      }
+                    },
+                    "timestamp": "2024-01-01T00:00:00.000Z"
+                  }
                 }
               }
             }
+          },
+          "400": {
+            "description": "Validation error (invalid payload)"
           },
           "401": {
             "description": "Unauthorized",
@@ -223,14 +243,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -243,7 +256,7 @@
             }
           }
         },
-        "summary": "Register a new user",
+        "summary": "Register a new user account",
         "tags": [
           "Auth"
         ]
@@ -251,7 +264,7 @@
     },
     "/api/v1/auth/google": {
       "post": {
-        "description": "\n    **Google OAuth Flow (login + auto-signup)**\n\n    Authenticates a user via a Google ID token. Identity is keyed by Google's\n    stable subject (`sub`), not by email.\n\n    **Process:**\n    1. Frontend obtains a Google ID token\n    2. Backend verifies the token server-side and reads `sub` + verified email\n    3. If a Google identity is already linked (by `sub`) -> sign in\n    4. Else if a local account exists for the verified email -> link identity and sign in\n    5. Else (verified email, no account) -> auto-create the account and sign in\n\n    **Safety:** an unverified Google email is never trusted for linking or signup.\n    ",
+        "description": "\n**Google Sign-In Flow**\n\nAuthenticates or registers a user using a Google ID token from the client.\n\n**Process:**\n1. Validates request payload (`id_token` required)\n2. Verifies the Google ID token server-side\n3. Extracts verified identity claims (email, subject, profile fields when available)\n4. Finds or creates the user account (per auth rules)\n5. Issues Onapulse access/refresh tokens and creates a session\n6. Returns the user profile and token pair\n\n**Client Integration:**\n- Obtain a Google `id_token` from Google Sign-In (web/mobile)\n- Send it to this endpoint; backend performs verification\n- Use returned Onapulse tokens for subsequent API calls\n\n**Security:**\n- Google token is verified server-side (never trust client-only identity)\n- Only verified claims are used\n- Session/device metadata may be recorded for security/audit\n\n**Error Handling:**\n- `400`: Validation error (missing/invalid payload)\n- `401`: Invalid or expired Google token\n- `403`: Account exists but is not allowed to sign in\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_googleAuth",
         "parameters": [],
         "requestBody": {
@@ -260,36 +273,56 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GoogleAuthDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Google ID token login",
+                  "value": {
+                    "id_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6Ij..."
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Google authentication successful"
+            "description": "Google authentication successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "example": {
+                    "success": true,
+                    "statusCode": 200,
+                    "message": "Google login successful",
+                    "data": {
+                      "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "user@gmail.com",
+                        "name": "John Doe",
+                        "status": "active",
+                        "email_verified": true
+                      },
+                      "tokens": {
+                        "access_token": "eyJ...",
+                        "refresh_token": "eyJ...",
+                        "expires_in": 900,
+                        "token_type": "Bearer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid/unverified Google token"
+            "description": "Validation error (missing/invalid token payload)"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid or expired Google ID token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Account is not allowed to sign in"
           },
           "404": {
             "description": "Not Found",
@@ -332,14 +365,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -352,7 +378,7 @@
             }
           }
         },
-        "summary": "Login or sign up with Google",
+        "summary": "Authenticate with Google (ID token)",
         "tags": [
           "Auth"
         ]
@@ -360,7 +386,7 @@
     },
     "/api/v1/auth/github": {
       "post": {
-        "description": "\n    **GitHub OAuth Flow (login + auto-signup)**\n\n    Authenticates a user via a GitHub OAuth authorization code. Identity is keyed\n    by GitHub's stable user id, not by email.\n\n    **Process:**\n    1. Frontend completes GitHub OAuth and sends the `code`\n    2. Backend exchanges the code, fetches the GitHub user + verified emails\n    3. If a GitHub identity is already linked (by subject) -> sign in\n    4. Else if a local account exists for the verified email -> link identity and sign in\n    5. Else (verified email, no account) -> auto-create the account and sign in\n\n    **Safety:** an unverified GitHub email is never trusted for linking or signup.\n    ",
+        "description": "\n**GitHub Sign-In Flow**\n\nAuthenticates or registers a user using a GitHub OAuth access token.\n\n**Process:**\n1. Validates request payload (`access_token` required)\n2. Verifies token with GitHub APIs server-side\n3. Reads verified profile/email identity data\n4. Finds or creates the user account (per auth rules)\n5. Issues Onapulse access/refresh tokens and creates a session\n6. Returns the user profile and token pair\n\n**Client Integration:**\n- Complete GitHub OAuth on the client\n- Send the resulting GitHub access token to this endpoint\n- Use returned Onapulse tokens for subsequent API calls\n\n**Security:**\n- Token is validated server-side against GitHub\n- No third-party credentials are stored in plaintext\n- Session/device metadata may be recorded for security/audit\n\n**Error Handling:**\n- `400`: Validation error (missing/invalid payload)\n- `401`: Invalid or expired GitHub token\n- `403`: Account exists but is not allowed to sign in\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_githubAuth",
         "parameters": [],
         "requestBody": {
@@ -369,36 +395,56 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GitHubAuthDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "GitHub OAuth token login",
+                  "value": {
+                    "access_token": "gho_xxxxxxxxxxxxxxxxxxxx"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "GitHub authentication successful"
+            "description": "GitHub authentication successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "example": {
+                    "success": true,
+                    "statusCode": 200,
+                    "message": "GitHub login successful",
+                    "data": {
+                      "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "user@example.com",
+                        "name": "John Doe",
+                        "status": "active",
+                        "email_verified": true
+                      },
+                      "tokens": {
+                        "access_token": "eyJ...",
+                        "refresh_token": "eyJ...",
+                        "expires_in": 900,
+                        "token_type": "Bearer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid GitHub authorization"
+            "description": "Validation error (missing/invalid token payload)"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid or expired GitHub access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Account is not allowed to sign in"
           },
           "404": {
             "description": "Not Found",
@@ -441,14 +487,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -461,7 +500,7 @@
             }
           }
         },
-        "summary": "Login or sign up with GitHub",
+        "summary": "Authenticate with GitHub (OAuth access token)",
         "tags": [
           "Auth"
         ]
@@ -469,7 +508,7 @@
     },
     "/api/v1/auth/apple": {
       "post": {
-        "description": "\n    **Apple Sign In (login + auto-signup)**\n\n    Authenticates a user via a Sign in with Apple identity token. Identity is keyed\n    by Apple's stable subject (`sub`), not by email (Apple may relay/private-email\n    and only provides email on first consent).\n\n    **Process:**\n    1. Client completes Sign in with Apple and sends the `id_token`\n    2. Backend verifies the token (Apple JWKS, iss/aud) and reads `sub` + verified email\n    3. If an Apple identity is already linked (by `sub`) -> sign in\n    4. Else if a local account exists for the verified email -> link identity and sign in\n    5. Else (verified email, no account) -> auto-create the account and sign in\n\n    **Safety:** an unverified Apple email is never trusted for linking or signup.\n    ",
+        "description": "\n**Apple Sign-In Flow**\n\nAuthenticates or registers a user using an Apple identity token.\n\n**Process:**\n1. Validates request payload (`id_token` required; optional name fields on first sign-in)\n2. Verifies the Apple identity token server-side\n3. Extracts verified identity claims (subject/email when provided)\n4. Finds or creates the user account (per auth rules)\n5. Issues Onapulse access/refresh tokens and creates a session\n6. Returns the user profile and token pair\n\n**Apple-Specific Notes:**\n- Apple may provide name only on the first authorization; send `first_name` / `last_name` when available\n- Apple may return a private relay email; the verified token claim is used as provided\n- Persist Apple-provided profile fields client-side on first login if needed for UX\n\n**Security:**\n- Identity token is verified server-side\n- Session/device metadata may be recorded for security/audit\n- No Apple secrets/tokens are exposed in responses\n\n**Error Handling:**\n- `400`: Validation error (missing/invalid payload)\n- `401`: Invalid or expired Apple identity token\n- `403`: Account exists but is not allowed to sign in\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_appleAuth",
         "parameters": [],
         "requestBody": {
@@ -478,36 +517,64 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AppleAuthDto"
+              },
+              "examples": {
+                "firstLogin": {
+                  "summary": "First Apple sign-in (name may be present)",
+                  "value": {
+                    "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                    "first_name": "John",
+                    "last_name": "Doe"
+                  }
+                },
+                "returningLogin": {
+                  "summary": "Returning Apple sign-in",
+                  "value": {
+                    "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Apple authentication successful"
+            "description": "Apple authentication successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "example": {
+                    "success": true,
+                    "statusCode": 200,
+                    "message": "Apple login successful",
+                    "data": {
+                      "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "user@privaterelay.appleid.com",
+                        "name": "John Doe",
+                        "status": "active",
+                        "email_verified": true
+                      },
+                      "tokens": {
+                        "access_token": "eyJ...",
+                        "refresh_token": "eyJ...",
+                        "expires_in": 900,
+                        "token_type": "Bearer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid Apple token"
+            "description": "Validation error (missing/invalid token payload)"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid or expired Apple identity token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Account is not allowed to sign in"
           },
           "404": {
             "description": "Not Found",
@@ -550,14 +617,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -570,7 +630,7 @@
             }
           }
         },
-        "summary": "Login or sign up with Apple",
+        "summary": "Authenticate with Apple (identity token)",
         "tags": [
           "Auth"
         ]
@@ -578,7 +638,7 @@
     },
     "/api/v1/auth/refresh": {
       "post": {
-        "description": "\n    **Token Refresh Flow**\n\n    Exchange a valid refresh token for new access + refresh tokens.\n\n    **Process:**\n    1. Validates refresh token signature and expiry\n    2. Blacklists the old refresh token (one-time use)\n    3. Generates new access + refresh token pair\n    4. Updates session mapping\n\n    **Security:**\n    - Refresh tokens are single-use (old token is blacklisted)\n    - New refresh token issued with each refresh\n    - Session remains active\n\n    **Frontend Usage:**\n    1. Call this endpoint when `access_token` expires (401 response)\n    2. Store new tokens securely\n    3. Retry the original failed request\n\n    **Error Handling:**\n    - `400`: Validation errors\n    - `401`: Invalid or expired refresh token\n    - `500`: Internal server error\n    ",
+        "description": "\n**Token Refresh Flow**\n\nExchanges a valid refresh token for a new token pair (per rotation policy).\n\n**Process:**\n1. Validates refresh token payload\n2. Verifies token signature/expiry and session validity\n3. Confirms the user/session is still allowed to authenticate\n4. Issues a new access token (and rotates refresh token if enabled)\n5. Returns the new token pair\n\n**When to Use:**\n- When a protected request fails with `401` because the access token expired\n- After refresh succeeds, retry the original request once\n\n**Recommended Client Flow:**\n1. Request returns `401` (expired access token)\n2. Call `POST /auth/refresh` with `refresh_token`\n3. Store new tokens atomically\n4. Retry original request\n\n**Security:**\n- Refresh tokens are validated against server-side session/auth state\n- Revoked/rotated refresh tokens must be rejected\n- Never log token values\n\n**Error Handling:**\n- `400`: Validation error (missing/invalid payload)\n- `401`: Invalid, expired, or revoked refresh token\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_refresh",
         "parameters": [],
         "requestBody": {
@@ -587,6 +647,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RefreshTokenDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Refresh token exchange",
+                  "value": {
+                    "refresh_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
+                  }
+                }
               }
             }
           }
@@ -605,27 +673,21 @@
                       "tokens": {
                         "access_token": "eyJ...",
                         "refresh_token": "eyJ...",
-                        "expires_in": 86400,
+                        "expires_in": 900,
                         "token_type": "Bearer"
                       }
-                    }
+                    },
+                    "timestamp": "2024-01-01T00:00:00.000Z"
                   }
                 }
               }
             }
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Validation error (missing/invalid payload)"
           },
           "401": {
-            "description": "Invalid or expired refresh token"
+            "description": "Invalid, expired, or revoked refresh token"
           },
           "403": {
             "description": "Forbidden",
@@ -678,14 +740,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -706,12 +761,12 @@
     },
     "/api/v1/auth/logout": {
       "post": {
-        "description": "\n    **Logout Flow**\n\n    Invalidates current session and blacklists access token.\n\n    **Process:**\n    1. Validates access token\n    2. Blacklists token (prevents reuse)\n    3. Invalidates session\n    4. Returns success\n\n    **Security:**\n    - Access token is blacklisted until expiry\n    - Session is immediately invalidated\n    - Refresh token for this session is also invalidated\n\n    **Frontend Usage:**\n    1. Clear stored tokens from local storage/secure storage\n    2. Redirect to login screen\n    3. Optionally call this endpoint for server-side invalidation\n\n    **Error Handling:**\n    - `401`: Invalid or missing token\n    - `500`: Internal server error (but logout still succeeds)\n    ",
+        "description": "\n**Logout Flow**\n\nInvalidates the current authenticated session/token so it can no longer be used.\n\n**Process:**\n1. Authenticates the request via bearer access token\n2. Resolves the current session/token context\n3. Invalidates session/token server-side\n4. Returns a success response\n\n**Client Behavior:**\n- Clear local access/refresh tokens after successful logout\n- If a protected call returns `401`, clear local auth state\n\n**Security:**\n- Requires a valid access token\n- Revoked sessions/tokens should fail subsequent authenticated requests\n- Token values should never be logged\n\n**Error Handling:**\n- `401`: Missing, invalid, or expired access token\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_logout",
         "parameters": [],
         "responses": {
           "200": {
-            "description": "Logged out successfully",
+            "description": "Logout successful",
             "content": {
               "application/json": {
                 "schema": {
@@ -719,7 +774,8 @@
                     "success": true,
                     "statusCode": 200,
                     "message": "Logged out successfully",
-                    "data": null
+                    "data": null,
+                    "timestamp": "2024-01-01T00:00:00.000Z"
                   }
                 }
               }
@@ -736,14 +792,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
             "description": "Forbidden",
@@ -796,14 +845,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -821,7 +863,7 @@
             "bearer": []
           }
         ],
-        "summary": "Logout and invalidate tokens",
+        "summary": "Logout and invalidate current session",
         "tags": [
           "Auth"
         ]
@@ -829,7 +871,7 @@
     },
     "/api/v1/auth/forgot-password": {
       "post": {
-        "description": "\n    **Forgot Password Flow**\n\n    Sends a password reset OTP to the user's email.\n\n    **Process:**\n    1. Validates email format\n    2. Checks if user exists (but doesn't reveal this)\n    3. Invalidates any existing pending reset OTPs\n    4. Generates new 6-digit OTP\n    5. Stores OTP with 10-minute expiry\n    6. Returns reference for reset password endpoint\n\n    **Security:**\n    - Always returns success (prevents email enumeration)\n    - If email doesn't exist, no OTP is sent but response is same\n    - Previous OTPs are invalidated when new one is generated\n\n    **Development/Staging:**\n    - OTP_FIXED_CODE may optionally set a fixed six-digit code for local development\n    - OTP is included in response for debugging\n\n    **Production:**\n    - OTP is randomly generated 6-digit code\n    - OTP is sent via email service\n    - OTP is NOT included in response\n\n    **Frontend Flow:**\n    1. User enters email\n    2. Call this endpoint\n    3. Show \"Check your email\" message\n    4. Navigate to OTP entry screen\n    5. Use `reference` for reset password API call\n\n    **Error Handling:**\n    - `400`: Invalid email format\n    - `500`: Internal server error\n    ",
+        "description": "\n**Forgot Password Flow (OTP)**\n\nStarts a password reset by sending a one-time OTP to the user's email (if the account exists).\n\n**Process:**\n1. Validates email payload\n2. Looks up the account by normalized email\n3. If eligible, generates a time-limited OTP and reset reference\n4. Sends the OTP via email\n5. Returns a generic success response\n\n**Response Behavior (Important):**\n- Returns a generic success message to prevent email enumeration\n- Unknown emails should not produce a distinct error response\n\n**Frontend Flow:**\n1. User submits email\n2. Call this endpoint\n3. Show generic confirmation message\n4. Collect OTP + new password\n5. Call `POST /auth/reset-password`\n\n**Security:**\n- OTP is time-limited and attempt-limited\n- Prior unused reset OTPs may be invalidated when a new one is issued\n- No account-existence leakage in normal responses\n\n**Error Handling:**\n- `400`: Validation error (invalid email)\n- `429`: Too many requests (if rate limited)\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_forgotPassword",
         "parameters": [],
         "requestBody": {
@@ -838,37 +880,41 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ForgotPasswordDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Request password reset OTP",
+                  "value": {
+                    "email": "user@example.com"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Password reset OTP sent (or would be sent)",
+            "description": "Generic success response (sent if account exists)",
             "content": {
               "application/json": {
                 "schema": {
                   "example": {
                     "success": true,
                     "statusCode": 200,
-                    "message": "If the email exists, a password reset OTP has been sent",
+                    "message": "If an account exists with this email, you will receive a password reset code shortly.",
                     "data": {
-                      "reference": "otp_password_reset_..."
-                    }
+                      "message": "If an account exists with this email, you will receive a password reset code shortly.",
+                      "reference": "otp_password_reset_abc123",
+                      "expires_in": 300
+                    },
+                    "timestamp": "2024-01-01T00:00:00.000Z"
                   }
                 }
               }
             }
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Validation error (invalid email)"
           },
           "401": {
             "description": "Unauthorized",
@@ -931,14 +977,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -951,7 +990,7 @@
             }
           }
         },
-        "summary": "Request password reset OTP",
+        "summary": "Request a password reset OTP",
         "tags": [
           "Auth"
         ]
@@ -959,7 +998,7 @@
     },
     "/api/v1/auth/reset-password": {
       "post": {
-        "description": "\n    **Reset Password Flow**\n\n    Resets user password using the OTP received via email.\n\n    **Process:**\n    1. Validates OTP reference and code\n    2. Checks OTP expiry and attempt limits\n    3. Verifies OTP code matches\n    4. Hashes new password\n    5. Updates user password\n    6. Invalidates all user sessions (force re-login)\n    7. Returns success\n\n    **Security:**\n    - OTP expires after 10 minutes\n    - Maximum 3 attempts per OTP\n    - All sessions are invalidated after password reset\n    - User must login again on all devices\n\n    **Frontend Flow:**\n    1. User receives OTP via email\n    2. User enters OTP and new password\n    3. Call this endpoint with `reference`, `otp`, `email`, `new_password`\n    4. Show success message\n    5. Navigate to login screen\n\n    **Error Handling:**\n    - `400`: Invalid/expired OTP, password validation errors\n    - `404`: OTP reference not found\n    - `500`: Internal server error\n    ",
+        "description": "\n**Password Reset Completion Flow**\n\nCompletes password reset using the OTP reference/code sent to the user's email.\n\n**Process:**\n1. Validates payload (reference, OTP, email, new password)\n2. Verifies OTP reference/code against the stored reset request\n3. Checks OTP expiry and attempt limits\n4. Hashes and stores the new password\n5. Invalidates the used OTP (and may revoke sessions per security policy)\n6. Returns success\n\n**Request Notes:**\n- `reference` comes from `POST /auth/forgot-password`\n- `otp` is a 6-letter code (A-Z)\n- `new_password` must satisfy password policy (min 8 chars)\n\n**Frontend Flow:**\n1. User requests reset OTP\n2. User submits OTP + new password\n3. Call this endpoint\n4. On success, redirect to login\n\n**Security:**\n- OTPs are single-use and time-limited\n- Passwords are hashed before storage\n- Responses avoid exposing sensitive account details\n\n**Error Handling:**\n- `400`: Validation error or invalid/expired OTP\n- `404`: OTP reference not found (if applicable)\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_resetPassword",
         "parameters": [],
         "requestBody": {
@@ -968,6 +1007,17 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ResetPasswordDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Complete password reset",
+                  "value": {
+                    "reference": "otp_password_reset_abc123",
+                    "otp": "ABCDEF",
+                    "email": "user@example.com",
+                    "new_password": "NewPassword123!"
+                  }
+                }
               }
             }
           }
@@ -982,14 +1032,15 @@
                     "success": true,
                     "statusCode": 200,
                     "message": "Password reset successfully. Please login with your new password.",
-                    "data": null
+                    "data": null,
+                    "timestamp": "2024-01-01T00:00:00.000Z"
                   }
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid or expired OTP"
+            "description": "Invalid/expired OTP or validation error"
           },
           "401": {
             "description": "Unauthorized",
@@ -1012,14 +1063,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "OTP reference not found"
           },
           "409": {
             "description": "Conflict",
@@ -1052,14 +1096,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1080,7 +1117,7 @@
     },
     "/api/v1/auth/change-password": {
       "post": {
-        "description": "\n    **Change / Set Password Flow**\n\n    Updates the authenticated user's password.\n\n    **Process:**\n    1. If the account already has a password, `current_password` is required and verified\n    2. If the account was created via Google (no password yet), `current_password` is omitted\n       and a password is set so the user can also sign in with email and password\n    3. Hashes and stores the new password\n\n    **Security:**\n    - Requires a valid access token\n    - Current password must match when one already exists\n    ",
+        "description": "\n**Change / Set Password Flow**\n\nUpdates the authenticated user's password. Also supports first-time password setup for social-login accounts that do not yet have a local password.\n\n**Process:**\n1. Authenticates request via bearer access token\n2. Validates new password payload\n3. If a local password already exists, verifies `current_password`\n4. If no local password exists (social-only account), allows setting one without `current_password`\n5. Hashes and stores the new password\n6. Returns success\n\n**Request Rules:**\n- `current_password` is required when a password already exists\n- `current_password` may be omitted for social-only accounts setting a password for the first time\n- `new_password` must satisfy password policy (min 8 chars)\n\n**Security:**\n- Requires a valid access token\n- Current password is verified before change (when applicable)\n- Passwords are never returned in responses\n\n**Error Handling:**\n- `400`: Validation error or current password missing/incorrect\n- `401`: Missing or invalid access token\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_changePassword",
         "parameters": [],
         "requestBody": {
@@ -1089,26 +1126,47 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChangePasswordDto"
+              },
+              "examples": {
+                "changeExisting": {
+                  "summary": "Change existing password",
+                  "value": {
+                    "current_password": "CurrentPass123!",
+                    "new_password": "NewPassword123!"
+                  }
+                },
+                "setFirstPassword": {
+                  "summary": "Set password for social-only account",
+                  "value": {
+                    "new_password": "NewPassword123!"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Password updated successfully"
-          },
-          "400": {
-            "description": "Current password is incorrect or required"
-          },
-          "401": {
-            "description": "Unauthorized",
+            "description": "Password updated successfully",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "example": {
+                    "success": true,
+                    "statusCode": 200,
+                    "message": "Password updated successfully",
+                    "data": null,
+                    "timestamp": "2024-01-01T00:00:00.000Z"
+                  }
                 }
               }
             }
+          },
+          "400": {
+            "description": "Validation error or current password is incorrect/required"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
           },
           "403": {
             "description": "Forbidden",
@@ -1161,14 +1219,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1186,7 +1237,7 @@
             "bearer": []
           }
         ],
-        "summary": "Change or set password",
+        "summary": "Change password (or set password for social account)",
         "tags": [
           "Auth"
         ]
@@ -1194,7 +1245,7 @@
     },
     "/api/v1/auth/verify-email": {
       "post": {
-        "description": "\n    **Email Verification Flow**\n\n    Verifies user email address using the OTP sent during registration.\n\n    **Process:**\n    1. Validates OTP reference and code\n    2. Checks OTP expiry and attempt limits\n    3. Verifies OTP code matches\n    4. Updates user email verification status\n    5. Activates user account\n    6. Returns success\n\n    **Account Activation:**\n    - User status changes from `pending_verification` to `active`\n    - `email_verified` set to `true`\n    - User can now access all features\n\n    **Frontend Flow:**\n    1. User receives OTP via email after registration\n    2. User enters OTP on verification screen\n    3. Call this endpoint with `reference`, `otp`, `email`\n    4. Show success message\n    5. Navigate to dashboard\n\n    **Error Handling:**\n    - `400`: Invalid/expired OTP\n    - `404`: OTP reference not found\n    - `500`: Internal server error\n    ",
+        "description": "\n**Email Verification Flow**\n\nVerifies a user's email address using the OTP sent during registration or resend-verification.\n\n**Process:**\n1. Validates payload (reference, OTP, email)\n2. Looks up the OTP verification request\n3. Checks OTP expiry and attempt limits\n4. Verifies the OTP code\n5. Marks email as verified and activates the account (per auth flow)\n6. Returns success\n\n**Request Notes:**\n- `reference` is returned by registration/resend-verification flow\n- `otp` is a 6-letter code (A-Z)\n- `email` must match the account the OTP was issued for\n\n**Frontend Flow:**\n1. User receives OTP after registration\n2. User enters OTP on verification screen\n3. Call this endpoint\n4. Route to login/dashboard/onboarding on success\n\n**Security:**\n- OTPs are single-use, time-limited, and attempt-limited\n- Request metadata (IP/user-agent) may be captured for audit/security\n\n**Error Handling:**\n- `400`: Invalid/expired OTP or validation error\n- `404`: OTP reference not found\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_verifyEmail",
         "parameters": [],
         "requestBody": {
@@ -1203,6 +1254,16 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/VerifyEmailDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Verify email with OTP",
+                  "value": {
+                    "reference": "otp_email_verification_abc123",
+                    "otp": "ABCDEF",
+                    "email": "user@example.com"
+                  }
+                }
               }
             }
           }
@@ -1217,14 +1278,15 @@
                     "success": true,
                     "statusCode": 200,
                     "message": "Email verified successfully",
-                    "data": null
+                    "data": null,
+                    "timestamp": "2024-01-01T00:00:00.000Z"
                   }
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid or expired OTP"
+            "description": "Invalid/expired OTP or validation error"
           },
           "401": {
             "description": "Unauthorized",
@@ -1247,14 +1309,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "OTP reference not found"
           },
           "409": {
             "description": "Conflict",
@@ -1287,14 +1342,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1307,7 +1355,7 @@
             }
           }
         },
-        "summary": "Verify email with OTP",
+        "summary": "Verify email address with OTP",
         "tags": [
           "Auth"
         ]
@@ -1315,7 +1363,7 @@
     },
     "/api/v1/auth/resend-verification": {
       "post": {
-        "description": "Resends the email verification OTP to the user's email address. Invalidates any existing pending verification OTPs and generates a new one. Always returns success to prevent email enumeration.",
+        "description": "\n**Resend Email Verification Flow**\n\nIssues a new email verification OTP for an account that has not completed verification.\n\n**Process:**\n1. Validates email payload\n2. Looks up the account by normalized email\n3. If eligible, invalidates/rotates previous pending verification OTPs\n4. Generates and sends a new verification OTP\n5. Returns a generic/safe success response\n\n**Response Behavior (Important):**\n- Response is intentionally generic to avoid email/account enumeration\n- May return success even when no email is sent (unknown/already-verified), depending on policy\n\n**Frontend Flow:**\n1. User clicks \"Resend code\"\n2. Call this endpoint\n3. Show confirmation and allow entry of the new OTP\n\n**Security:**\n- Rate limiting/throttling may be applied\n- OTPs are time-limited and attempt-limited\n- Previous pending OTPs should not remain valid after resend\n\n**Error Handling:**\n- `400`: Validation error (invalid email)\n- `429`: Too many resend attempts (if rate limited)\n- `500`: Internal server error\n    ",
         "operationId": "AuthController_resendVerification",
         "parameters": [],
         "requestBody": {
@@ -1324,23 +1372,37 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ResendVerificationDto"
+              },
+              "examples": {
+                "basic": {
+                  "summary": "Resend verification code",
+                  "value": {
+                    "email": "user@example.com"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Verification email resent if email exists"
-          },
-          "400": {
-            "description": "Bad Request",
+            "description": "Verification email resent if account is eligible",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "example": {
+                    "success": true,
+                    "statusCode": 200,
+                    "message": "If an account exists with this email, a verification code has been sent.",
+                    "data": null,
+                    "timestamp": "2024-01-01T00:00:00.000Z"
+                  }
                 }
               }
             }
+          },
+          "400": {
+            "description": "Validation error (invalid email)"
           },
           "401": {
             "description": "Unauthorized",
@@ -1393,24 +1455,10 @@
             }
           },
           "429": {
-            "description": "Too Many Requests",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Too many resend attempts"
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1431,12 +1479,12 @@
     },
     "/api/v1/users/me": {
       "get": {
-        "description": "Returns the authenticated user's profile including account details and preferences.",
+        "description": "\n**Get Current Authenticated User**\n\nReturns the profile for the currently authenticated user.\n\n**Process:**\n1. Authenticates request via bearer access token\n2. Resolves the user ID from the authenticated session/context\n3. Loads the current user record\n4. Returns a safe user profile view\n\n**Use Cases:**\n- App bootstrap/session hydration after login\n- Profile/settings screen initial load\n- Verifying current account status/role on the client\n\n**Security:**\n- Requires a valid access token\n- Returns only safe user fields (no secrets/password hashes)\n\n**Error Handling:**\n- `401`: Missing, invalid, or expired access token\n- `404`: Authenticated user record not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_getMe",
         "parameters": [],
         "responses": {
           "200": {
-            "description": ""
+            "description": "Current user profile returned"
           },
           "400": {
             "description": "Bad Request",
@@ -1449,14 +1497,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
             "description": "Forbidden",
@@ -1469,14 +1510,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -1509,14 +1543,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1542,7 +1569,7 @@
     },
     "/api/v1/users": {
       "get": {
-        "description": "Returns a paginated list of all users, optionally filtered by email or status. Pass includeDeleted=true to include soft-deleted users. Restricted to admin roles.",
+        "description": "\n**List Users (Admin)**\n\nReturns a paginated list of users for administrative management.\n\n**Process:**\n1. Authenticates request and verifies admin role\n2. Validates query filters/pagination params\n3. Queries users with optional filters (email/status/includeDeleted)\n4. Returns paginated results\n\n**Query Parameters:**\n- `email` (optional): filter by email\n- `status` (optional): filter by user status\n- `includeDeleted` (optional): include soft-deleted users\n- `page` / `limit` (optional): pagination controls\n\n**Security:**\n- Requires a valid access token\n- Restricted to admin role (`ADMIN`)\n\n**Error Handling:**\n- `400`: Invalid query parameters\n- `401`: Missing or invalid access token\n- `403`: Insufficient role/permissions\n- `500`: Internal server error\n    ",
         "operationId": "UserController_listUsers",
         "parameters": [
           {
@@ -1601,37 +1628,16 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "Paginated users list returned"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid query parameters"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Admin role required"
           },
           "404": {
             "description": "Not Found",
@@ -1674,14 +1680,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1707,13 +1706,14 @@
     },
     "/api/v1/users/{id}": {
       "delete": {
-        "description": "Soft-deletes the specified user by default. Pass ?permanent=true to hard-delete the user permanently. Restricted to admin roles.",
+        "description": "\n**Delete User (Admin)**\n\nDeletes a user account by ID. Supports soft-delete (default) and permanent delete.\n\n**Process:**\n1. Authenticates request and verifies admin role\n2. Validates target user ID and delete mode\n3. Performs soft-delete by default, or hard-delete when `permanent=true`\n4. Returns deletion result\n\n**Delete Modes:**\n- Default (no `permanent` query): soft-delete (recoverable via restore endpoint)\n- `permanent=true`: hard-delete (irreversible)\n\n**Security:**\n- Requires a valid access token\n- Restricted to admin role\n- Use permanent deletion with caution\n\n**Error Handling:**\n- `400`: Invalid request parameters\n- `401`: Missing or invalid access token\n- `403`: Insufficient role/permissions\n- `404`: User not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_deleteUser",
         "parameters": [
           {
             "name": "id",
             "required": true,
             "in": "path",
+            "description": "Target user ID",
             "schema": {
               "example": "550e8400-e29b-41d4-a716-446655440000",
               "type": "string"
@@ -1732,47 +1732,19 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "User deleted (soft or permanent)"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid request parameters"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Admin role required"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -1805,14 +1777,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1836,13 +1801,14 @@
         ]
       },
       "patch": {
-        "description": "Updates a user's roles and/or status. Restricted to admin roles.",
+        "description": "\n**Update User (Admin)**\n\nUpdates administrative user fields such as roles and/or status.\n\n**Process:**\n1. Authenticates request and verifies admin role\n2. Validates target user ID and update payload\n3. Applies permitted updates (roles/status)\n4. Returns updated user/result\n\n**Request Notes:**\n- Only fields supported by `UpdateUserAdminDto` are accepted\n- Role/status changes should follow domain validation rules\n\n**Security:**\n- Requires a valid access token\n- Restricted to admin role\n- Privileged changes should be audited\n\n**Error Handling:**\n- `400`: Invalid request payload\n- `401`: Missing or invalid access token\n- `403`: Insufficient role/permissions\n- `404`: User not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_updateUser",
         "parameters": [
           {
             "name": "id",
             "required": true,
             "in": "path",
+            "description": "Target user ID",
             "schema": {
               "example": "550e8400-e29b-41d4-a716-446655440000",
               "type": "string"
@@ -1861,47 +1827,19 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "User updated successfully"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid request payload"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Admin role required"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -1934,14 +1872,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -1965,13 +1896,14 @@
         ]
       },
       "get": {
-        "description": "Returns a user's public profile by their unique identifier.",
+        "description": "\n**Get User by ID**\n\nReturns a user's profile by unique identifier.\n\n**Process:**\n1. Authenticates request via bearer access token\n2. Validates the requested user ID\n3. Loads the user record\n4. Returns a safe user view\n\n**Security:**\n- Requires a valid access token\n- Response should expose only safe/public profile fields\n\n**Error Handling:**\n- `400`: Invalid user ID format\n- `401`: Missing or invalid access token\n- `404`: User not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_getUser",
         "parameters": [
           {
             "name": "id",
             "required": true,
             "in": "path",
+            "description": "User ID",
             "schema": {
               "example": "550e8400-e29b-41d4-a716-446655440000",
               "type": "string"
@@ -1980,27 +1912,13 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "User profile returned"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid user ID format"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
             "description": "Forbidden",
@@ -2013,14 +1931,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -2053,14 +1964,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2086,13 +1990,14 @@
     },
     "/api/v1/users/{id}/restore": {
       "post": {
-        "description": "Restores a previously soft-deleted user account. Restricted to admin roles.",
+        "description": "\n**Restore Soft-Deleted User (Admin)**\n\nRestores a previously soft-deleted user account.\n\n**Process:**\n1. Authenticates request and verifies admin role\n2. Validates target user ID\n3. Restores the soft-deleted user record (if eligible)\n4. Returns restored user/result\n\n**Notes:**\n- Only applicable to soft-deleted users\n- Permanently deleted users cannot be restored\n\n**Security:**\n- Requires a valid access token\n- Restricted to admin role\n\n**Error Handling:**\n- `400`: Invalid request or user cannot be restored\n- `401`: Missing or invalid access token\n- `403`: Insufficient role/permissions\n- `404`: User not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_restoreUser",
         "parameters": [
           {
             "name": "id",
             "required": true,
             "in": "path",
+            "description": "Target user ID",
             "schema": {
               "example": "550e8400-e29b-41d4-a716-446655440000",
               "type": "string"
@@ -2101,47 +2006,19 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "User restored successfully"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid request or user cannot be restored"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Admin role required"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -2174,14 +2051,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2207,13 +2077,14 @@
     },
     "/api/v1/users/{id}/suspend": {
       "patch": {
-        "description": "Suspends the specified user's account. Restricted to admin roles.",
+        "description": "\n**Suspend User Account (Admin)**\n\nSuspends a user's account to block sign-in/access according to platform rules.\n\n**Process:**\n1. Authenticates request and verifies admin role\n2. Validates target user ID and optional suspension reason\n3. Updates user status to suspended\n4. Returns updated result\n\n**Request Notes:**\n- `reason` (body) can be provided for audit/operational context\n\n**Security:**\n- Requires a valid access token\n- Restricted to admin role\n- Suspension actions should be auditable\n\n**Error Handling:**\n- `400`: Invalid request payload\n- `401`: Missing or invalid access token\n- `403`: Insufficient role/permissions\n- `404`: User not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_suspendUser",
         "parameters": [
           {
             "name": "id",
             "required": true,
             "in": "path",
+            "description": "Target user ID",
             "schema": {
               "example": "550e8400-e29b-41d4-a716-446655440000",
               "type": "string"
@@ -2221,7 +2092,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -2232,47 +2103,19 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "User suspended successfully"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid request payload"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Admin role required"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -2305,14 +2148,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2338,13 +2174,14 @@
     },
     "/api/v1/users/{id}/activate": {
       "patch": {
-        "description": "Reactivates a suspended user's account. Restricted to admin roles.",
+        "description": "\n**Activate User Account (Admin)**\n\nReactivates a previously suspended/inactive user account (per allowed state transitions).\n\n**Process:**\n1. Authenticates request and verifies admin role\n2. Validates target user ID and request payload\n3. Updates user status to active (when transition is allowed)\n4. Returns updated result\n\n**Security:**\n- Requires a valid access token\n- Restricted to admin role\n\n**Error Handling:**\n- `400`: Invalid request or invalid state transition\n- `401`: Missing or invalid access token\n- `403`: Insufficient role/permissions\n- `404`: User not found\n- `500`: Internal server error\n    ",
         "operationId": "UserController_activateUser",
         "parameters": [
           {
             "name": "id",
             "required": true,
             "in": "path",
+            "description": "Target user ID",
             "schema": {
               "example": "550e8400-e29b-41d4-a716-446655440000",
               "type": "string"
@@ -2352,7 +2189,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
@@ -2363,47 +2200,19 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "User activated successfully"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid request or invalid state transition"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Admin role required"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "User not found"
           },
           "409": {
             "description": "Conflict",
@@ -2436,14 +2245,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2469,6 +2271,7 @@
     },
     "/api/v1/organizations": {
       "post": {
+        "description": "\n**Create Organization**\n\nCreates a new organization (workspace) and assigns the creator as owner.\n\n**Process:**\n1. Authenticates the caller\n2. Validates organization payload (name/slug rules)\n3. Creates the organization record\n4. Creates owner membership for the creator\n5. Returns the created organization\n\n**Security:**\n- Requires a valid access token\n- Creator becomes organization owner\n\n**Error Handling:**\n- `400`: Validation error\n- `401`: Missing or invalid access token\n- `409`: Slug/name conflict (if applicable)\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_create",
         "parameters": [],
         "requestBody": {
@@ -2482,28 +2285,14 @@
           }
         },
         "responses": {
-          "201": {
-            "description": ""
+          "200": {
+            "description": "Organization created"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Validation error"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
             "description": "Forbidden",
@@ -2556,14 +2345,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2589,11 +2371,12 @@
     },
     "/api/v1/organizations/mine": {
       "get": {
+        "description": "\n**List My Organizations**\n\nReturns organizations where the authenticated user has an active membership.\n\n**Process:**\n1. Authenticates the caller\n2. Resolves memberships for the current user\n3. Returns organization list/views\n\n**Security:**\n- Requires a valid access token\n- Results are scoped to the caller's memberships\n\n**Error Handling:**\n- `401`: Missing or invalid access token\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_mine",
         "parameters": [],
         "responses": {
           "200": {
-            "description": ""
+            "description": "Organizations list returned"
           },
           "400": {
             "description": "Bad Request",
@@ -2606,14 +2389,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
             "description": "Forbidden",
@@ -2666,14 +2442,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2699,12 +2468,14 @@
     },
     "/api/v1/organizations/{organizationId}": {
       "get": {
+        "description": "\n**Get Organization**\n\nReturns organization details for a specific organization.\n\n**Process:**\n1. Authenticates caller and resolves organization context\n2. Verifies active membership in the target organization\n3. Loads organization details\n4. Returns organization view\n\n**Security:**\n- Requires a valid access token\n- Requires active organization membership (tenant boundary enforced)\n\n**Error Handling:**\n- `401`: Missing or invalid access token\n- `403`: No active membership / forbidden\n- `404`: Organization not found\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_getOne",
         "parameters": [
           {
             "name": "organizationId",
             "required": true,
             "in": "path",
+            "description": "Organization ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -2713,7 +2484,7 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "Organization returned"
           },
           "400": {
             "description": "Bad Request",
@@ -2726,34 +2497,13 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "No active organization membership"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Organization not found"
           },
           "409": {
             "description": "Conflict",
@@ -2786,14 +2536,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2819,12 +2562,14 @@
     },
     "/api/v1/organizations/{organizationId}/members": {
       "get": {
+        "description": "\n**List Organization Members**\n\nReturns a paginated list of members in an organization.\n\n**Process:**\n1. Authenticates caller and validates org context/membership\n2. Validates pagination query params\n3. Loads organization members\n4. Returns paginated member list\n\n**Security:**\n- Requires a valid access token\n- Requires active organization membership\n\n**Error Handling:**\n- `400`: Invalid query parameters\n- `401`: Missing or invalid access token\n- `403`: No active organization membership\n- `404`: Organization not found\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_listOrganizationMembers",
         "parameters": [
           {
             "name": "organizationId",
             "required": true,
             "in": "path",
+            "description": "Organization ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -2851,47 +2596,19 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "Organization members returned"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid query parameters"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "No active organization membership"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Organization not found"
           },
           "409": {
             "description": "Conflict",
@@ -2924,14 +2641,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -2955,12 +2665,14 @@
         ]
       },
       "post": {
+        "description": "\n**Add Organization Member**\n\nAdds an existing user to the organization by email with a selected role.\n\n**Process:**\n1. Authenticates caller and validates org context\n2. Verifies caller has owner/admin role in the organization\n3. Validates payload (email/role)\n4. Finds target user by email and creates membership\n5. Returns membership/result\n\n**Security:**\n- Requires a valid access token\n- Requires active membership + owner/admin role\n- Tenant boundary is enforced by organization context\n\n**Error Handling:**\n- `400`: Validation error\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Organization or target user not found\n- `409`: User is already a member (if applicable)\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_addOrganizationMember",
         "parameters": [
           {
             "name": "organizationId",
             "required": true,
             "in": "path",
+            "description": "Organization ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -2978,48 +2690,20 @@
           }
         },
         "responses": {
-          "201": {
-            "description": ""
+          "200": {
+            "description": "Member added"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Validation error"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Insufficient organization role"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Organization or target user not found"
           },
           "409": {
             "description": "Conflict",
@@ -3052,14 +2736,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -3085,12 +2762,14 @@
     },
     "/api/v1/organizations/{organizationId}/members/{memberUserId}/role": {
       "patch": {
+        "description": "\n**Update Organization Member Role**\n\nChanges a member's role within the organization.\n\n**Process:**\n1. Authenticates caller and validates org context\n2. Verifies caller role permissions (owner/admin; owner-only for owner assignment/removal constraints as applicable)\n3. Validates target member and requested role\n4. Applies role change with ownership invariants enforced\n5. Returns updated membership/result\n\n**Security:**\n- Requires a valid access token\n- Requires active membership + sufficient org role\n- Owner invariants are enforced (e.g. cannot leave org ownerless)\n\n**Error Handling:**\n- `400`: Validation error or invalid role transition\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Organization/member not found\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_changeMemberRole",
         "parameters": [
           {
             "name": "organizationId",
             "required": true,
             "in": "path",
+            "description": "Organization ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -3100,6 +2779,7 @@
             "name": "memberUserId",
             "required": true,
             "in": "path",
+            "description": "Target member user ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -3118,47 +2798,19 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "Member role updated"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Validation error or invalid role transition"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Insufficient organization role"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Organization/member not found"
           },
           "409": {
             "description": "Conflict",
@@ -3191,14 +2843,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -3224,12 +2869,14 @@
     },
     "/api/v1/organizations/{organizationId}/members/{memberUserId}": {
       "delete": {
+        "description": "\n**Revoke Organization Member**\n\nRemoves/revokes a member from an organization.\n\n**Process:**\n1. Authenticates caller and validates org context\n2. Verifies caller permissions (owner/admin; owner-target rules enforced)\n3. Validates target membership\n4. Revokes membership while enforcing owner invariants\n5. Returns result\n\n**Security:**\n- Requires a valid access token\n- Requires active membership + sufficient org role\n- Ownership safety rules prevent orphaning the organization\n\n**Error Handling:**\n- `400`: Invalid request or ownership invariant violation\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Organization/member not found\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_revokeMember",
         "parameters": [
           {
             "name": "organizationId",
             "required": true,
             "in": "path",
+            "description": "Organization ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -3239,6 +2886,7 @@
             "name": "memberUserId",
             "required": true,
             "in": "path",
+            "description": "Target member user ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -3247,47 +2895,19 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "Member revoked"
           },
           "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Invalid request or ownership invariant violation"
           },
           "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Missing or invalid access token"
           },
           "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Insufficient organization role"
           },
           "404": {
-            "description": "Not Found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Organization/member not found"
           },
           "409": {
             "description": "Conflict",
@@ -3320,14 +2940,7 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -3353,12 +2966,14 @@
     },
     "/api/v1/organizations/{organizationId}/transfer-ownership": {
       "post": {
+        "description": "\n**Transfer Organization Ownership**\n\nTransfers organization ownership from the current owner to another member.\n\n**Process:**\n1. Authenticates caller and validates org context\n2. Verifies caller is the current organization owner\n3. Validates target member eligibility\n4. Transfers owner role and applies role changes atomically/safely\n5. Returns transfer result\n\n**Security:**\n- Requires a valid access token\n- Owner role required\n- Owner invariants enforced (organization must retain an owner)\n\n**Error Handling:**\n- `400`: Validation error or invalid transfer request\n- `401`: Missing or invalid access token\n- `403`: Only organization owner can transfer ownership\n- `404`: Organization/member not found\n- `500`: Internal server error\n    ",
         "operationId": "OrganizationController_transferOrganizationOwnership",
         "parameters": [
           {
             "name": "organizationId",
             "required": true,
             "in": "path",
+            "description": "Organization ID",
             "schema": {
               "format": "uuid",
               "type": "string"
@@ -3376,8 +2991,95 @@
           }
         },
         "responses": {
-          "201": {
-            "description": ""
+          "200": {
+            "description": "Ownership transferred"
+          },
+          "400": {
+            "description": "Validation error or invalid transfer request"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Only organization owner can transfer ownership"
+          },
+          "404": {
+            "description": "Organization/member not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Transfer organization ownership (owner only)",
+        "tags": [
+          "Organizations"
+        ]
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "description": "\n**Service Health Check**\n\nLightweight liveness endpoint used by load balancers, uptime monitors, and deployment checks.\n\n**Process:**\n1. Receives an unauthenticated HTTP GET request\n2. Returns a static healthy response with service name and current server timestamp\n3. Does not perform deep dependency checks (database/queue/external services)\n\n**Use Cases:**\n- Container/orchestrator liveness probes\n- Load balancer health checks\n- Quick smoke test after deployment\n\n**Notes:**\n- This endpoint is public (no authentication required)\n- A `200 OK` response indicates the API process is running and able to handle requests\n- For dependency-level readiness, use a dedicated readiness endpoint if/when added\n\n**Error Handling:**\n- `500`: Internal server error (unexpected runtime failure)\n    ",
+        "operationId": "HealthController_health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Service is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "example": {
+                    "status": "ok",
+                    "service": "onapulse-api",
+                    "timestamp": "2024-01-01T00:00:00.000Z"
+                  }
+                }
+              }
+            }
           },
           "400": {
             "description": "Bad Request",
@@ -3450,7 +3152,10 @@
             }
           },
           "500": {
-            "description": "Internal Server Error",
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -3458,6 +3163,95 @@
                 }
               }
             }
+          }
+        },
+        "summary": "Liveness/health check",
+        "tags": [
+          "Health"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources": {
+      "post": {
+        "description": "\n**Register Data Source**\n\nRegisters a tenant-owned source database connection (metadata + encrypted credential reference) for sync.\n\n**Process:**\n1. Authenticates caller and enforces org membership/role (owner/admin)\n2. Validates source config and credential payload\n3. Stores data source metadata (engine/host/port/db/tls/config)\n4. Encrypts and stores source credential securely (secret is never returned)\n5. Returns a safe data-source view\n\n**Security:**\n- Requires valid access token + active org membership\n- Owner/admin role required\n- Credentials are encrypted at rest; API responses never return secrets\n- Tenant boundary is enforced by organization context\n\n**Error Handling:**\n- `400`: Validation error / invalid config\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_register",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDataSourceDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Data source registered (safe view)"
+          },
+          "400": {
+            "description": "Validation/configuration error"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
           },
           "503": {
             "description": "Service Unavailable",
@@ -3475,9 +3269,2207 @@
             "bearer": []
           }
         ],
-        "summary": "Transfer organization ownership (owner only)",
+        "summary": "Register a data source (owner/admin)",
         "tags": [
-          "Organizations"
+          "Data Sources"
+        ]
+      },
+      "get": {
+        "description": "\n**List Data Sources**\n\nLists registered data sources for an organization.\n\n**Security:**\n- Requires valid access token\n- Requires active organization membership\n\n**Response Notes:**\n- Returns safe source metadata only (no credentials/secrets)\n\n**Error Handling:**\n- `401`: Missing or invalid access token\n- `403`: No active organization membership\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_list",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data source list returned"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "No active organization membership"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List data sources (active org member)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}": {
+      "get": {
+        "description": "\n**Get Data Source**\n\nReturns a single data source's safe metadata.\n\n**Security:**\n- Requires valid access token\n- Requires active organization membership\n- Org/data-source tenancy is enforced\n\n**Error Handling:**\n- `401`: Missing or invalid access token\n- `403`: No active organization membership\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_getOne",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data source returned"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "No active organization membership"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Get a data source (active org member)",
+        "tags": [
+          "Data Sources"
+        ]
+      },
+      "delete": {
+        "description": "\n**Delete Data Source**\n\nDeletes/disconnects a data source registration and related sync configuration (per domain rules).\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Action should be audited\n\n**Error Handling:** `400/401/403/404/500`.\n    ",
+        "operationId": "DataSourceController_remove",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data source deleted"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Delete a data source (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/status": {
+      "get": {
+        "description": "\n**Get Data Source Status**\n\nReturns current health/sync status for a data source, including connector state and safe error signals.\n\n**Includes (typical):**\n- Source connection/test state\n- Connector registration/heartbeat freshness\n- Sync/checkpoint lag/freshness indicators (when available)\n- Safe error code/message metadata (no secrets)\n\n**Security:**\n- Requires valid access token\n- Requires active organization membership\n\n**Error Handling:**\n- `401`: Missing or invalid access token\n- `403`: No active organization membership\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_getStatus",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data source status returned"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "No active organization membership"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Get data source health/status + connector state (active org member)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/discover": {
+      "post": {
+        "description": "\n**Discover Source Schema (Metadata Only)**\n\nConnects to the source (where supported) and discovers schema metadata (tables/columns/types) for selection.\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Loads source config + decrypts credential in-memory for connection\n3. Reads schema metadata only (no row data)\n4. Stores discovered schema snapshot/hash/timestamp\n5. Returns discovered schema metadata\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Reads metadata only; does not return or persist row contents\n- Credentials are decrypted in-memory only and never logged\n\n**Error Handling:**\n- `400`: Invalid source config / unsupported engine for direct discovery\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_discover",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Schema discovery completed"
+          },
+          "400": {
+            "description": "Invalid config or unsupported discovery mode"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Discover source schema (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/selection": {
+      "get": {
+        "description": "\n**Get Source Selection**\n\nReturns discovered schema metadata and the current sync selection (tables/columns) plus sensitive-field rules.\n\n**Use Cases:**\n- Render schema picker UI\n- Review selected tables/columns\n- Review mask/exclude rules for sensitive fields\n\n**Security:**\n- Requires valid access token\n- Requires active organization membership\n- Metadata only (no source row data)\n\n**Error Handling:**\n- `401`: Missing or invalid access token\n- `403`: No active organization membership\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_selection",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Selection returned"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "No active organization membership"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Get discovered schema + selection/sensitive-field rules (active org member)",
+        "tags": [
+          "Data Sources"
+        ]
+      },
+      "post": {
+        "description": "\n**Update Source Selection**\n\nUpdates which tables/columns are ingested and which sensitive fields are masked or excluded.\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Validates selection payload and sensitive-field rules\n3. Stores selection + sensitive rules (versioned/hash-tracked as implemented)\n4. Applies changes to future sync/ingest behavior\n\n**Rule Semantics:**\n- `exclude`: field is removed before persistence/sink\n- `mask`: field is redacted/masked before persistence/sink\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Enforced at ingest boundary to prevent sensitive-data leakage\n\n**Error Handling:**\n- `400`: Validation error (invalid selection/rules)\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_setSelection",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDataSourceSelectionDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Selection updated"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Set selected tables/columns and sensitive-field rules (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/test": {
+      "post": {
+        "description": "\n**Test Data Source Connection**\n\nValidates that the configured source is reachable and credentials/TLS settings work.\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Loads source + encrypted credential\n3. Attempts a safe connectivity check\n4. Stores test outcome/status metadata (safe error code/message)\n5. Returns test result\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Credential is decrypted in-memory only\n- No raw secrets or sensitive DB errors are returned\n\n**Error Handling:**\n- `400`: Invalid config\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_test",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Connection test result returned"
+          },
+          "400": {
+            "description": "Invalid configuration"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Test a data source connection (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/pause": {
+      "post": {
+        "description": "\n**Pause Data Source Sync**\n\nPauses sync/ingest activity for a data source.\n\n**Security:** Requires valid access token + owner/admin role.\n\n**Error Handling:** `400/401/403/404/500` depending on validation/auth/permissions/state.\n    ",
+        "operationId": "DataSourceController_pause",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data source paused"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Pause a data source (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/resume": {
+      "post": {
+        "description": "\n**Resume Data Source Sync**\n\nResumes sync/ingest activity for a paused data source.\n\n**Security:** Requires valid access token + owner/admin role.\n\n**Error Handling:** `400/401/403/404/500` depending on validation/auth/permissions/state.\n    ",
+        "operationId": "DataSourceController_resume",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data source resumed"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Resume a data source (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/connectors": {
+      "post": {
+        "description": "\n**Register Connector Identity**\n\nCreates a connector identity for a data source and issues a one-time connector credential.\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Creates connector identity bound to the data source\n3. Generates a one-time connector credential\n4. Stores only credential hash (never cleartext)\n5. Returns connector info + one-time credential (shown once)\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Credential is returned only once; store it securely\n- Server stores hash only and never logs the credential\n\n**Error Handling:**\n- `400`: Validation/state error\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_createConnector",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Connector registered (credential shown once)"
+          },
+          "400": {
+            "description": "Validation/state error"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Register a connector identity for a data source (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/rotate-credential": {
+      "post": {
+        "description": "\n**Rotate Data Source Credential**\n\nReplaces the stored source credential with a new encrypted secret.\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Validates new credential payload\n3. Encrypts and stores the new credential\n4. Marks previous credential as rotated/revoked (per implementation)\n5. Returns safe success/result (no secret)\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Secret is encrypted at rest and never returned\n- Action should be audited\n\n**Error Handling:**\n- `400`: Validation error\n- `401`: Missing or invalid access token\n- `403`: Insufficient organization role\n- `404`: Data source not found\n- `500`: Internal server error\n    ",
+        "operationId": "DataSourceController_rotate",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateDataSourceCredentialDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Credential rotated (secret not returned)"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Rotate a data source credential (owner/admin)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/dead-letters": {
+      "get": {
+        "description": "\n**List Sync Dead Letters**\n\nReturns rejected/failed sync events for operator review.\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Returns metadata/safe payload views (no secrets)\n\n**Error Handling:** `401/403/404/500`.\n    ",
+        "operationId": "DataSourceController_deadLetters",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dead letters returned"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List sync dead-letter/rejected events (metadata only)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/dead-letters/{deadLetterId}/resolve": {
+      "post": {
+        "description": "\n**Resolve Dead Letter**\n\nMarks a dead-letter record as resolved after operator review/remediation.\n\n**Security:** Requires valid access token + owner/admin role. Action should be audited.\n\n**Error Handling:** `400/401/403/404/500`.\n    ",
+        "operationId": "DataSourceController_resolveDead",
+        "parameters": [
+          {
+            "name": "deadLetterId",
+            "required": true,
+            "in": "path",
+            "description": "Dead-letter record ID",
+            "schema": {}
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {}
+          },
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dead letter resolved"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source/dead letter not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Mark a dead-letter as resolved (operator action)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/dead-letters/replay": {
+      "post": {
+        "description": "\n**Replay Dead Letters**\n\nReplays unresolved dead-letter events through the ingest pipeline.\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Loads unresolved dead letters for the source\n3. Re-runs ingest/idempotency handling for replayable events\n4. Returns replay summary\n\n**Security:** Requires valid access token + owner/admin role. Action should be audited.\n\n**Error Handling:** `400/401/403/404/500`.\n    ",
+        "operationId": "DataSourceController_replayDead",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dead-letter replay completed"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Replay unresolved dead-letter events through ingest",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/sync/backfill-clickhouse": {
+      "post": {
+        "description": "\n**Trigger ClickHouse Backfill**\n\nRuns a chunked Postgres-to-ClickHouse backfill for the selected data source (idempotent).\n\n**Process:**\n1. Authenticates caller and enforces owner/admin role\n2. Reads backfill cursor/config (or resets cursor when requested)\n3. Reads rows/events in chunks from source-of-truth store\n4. Upserts into ClickHouse idempotently\n5. Advances cursor and returns progress summary\n\n**Request Notes:**\n- `resetCursor` (optional): restart backfill from beginning\n- `limit` (optional): chunk size override\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Action should be audited\n\n**Error Handling:** `400/401/403/404/500`.\n    ",
+        "operationId": "DataSourceController_backfill",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "resetCursor": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "limit": {
+                    "type": "number",
+                    "example": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Backfill run completed/started for chunk"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Trigger ClickHouse backfill (chunked/idempotent)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/organizations/{organizationId}/data-sources/{dataSourceId}/sync/reset": {
+      "post": {
+        "description": "\n**Reset Sync Checkpoints**\n\nClears/resets sync checkpoints for a data source so the next connector cycle performs a fresh snapshot/resync as configured.\n\n**Use Cases:**\n- Recover from bad checkpoint state\n- Force resnapshot after schema/config changes\n\n**Security:**\n- Requires valid access token + owner/admin role\n- Action should be audited\n\n**Error Handling:** `400/401/403/404/500`.\n    ",
+        "operationId": "DataSourceController_reset",
+        "parameters": [
+          {
+            "name": "organizationId",
+            "required": true,
+            "in": "path",
+            "description": "Organization ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "dataSourceId",
+            "required": true,
+            "in": "path",
+            "description": "Data source ID",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sync checkpoints reset"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid access token"
+          },
+          "403": {
+            "description": "Insufficient organization role"
+          },
+          "404": {
+            "description": "Data source not found"
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Reset sync checkpoints (force resnapshot on next cycle)",
+        "tags": [
+          "Data Sources"
+        ]
+      }
+    },
+    "/api/v1/connectors/{connectorId}/heartbeat": {
+      "post": {
+        "description": "\n**Connector Heartbeat (Machine-to-Machine)**\n\nReceives a heartbeat from an outbound connector agent to report liveness and runtime metadata.\n\n**Authentication:**\n- This endpoint is `@Public()` for user JWT auth, but **connector-authenticated** at the use-case layer\n- Agent must send a valid `connectorId` (path) and `connectorCredential` (body)\n- Connector credential is verified against a stored hash; it is never stored in cleartext and must never be logged\n\n**Process:**\n1. Validates payload shape\n2. Verifies connector identity + credential\n3. Updates connector liveness/heartbeat metadata (version/capabilities/last error code)\n4. Returns an acknowledgement/result payload for the agent\n\n**Typical Agent Usage:**\n- Call periodically (on interval) while the agent process is healthy\n- Include `agentVersion` / `capabilities` to aid control-plane diagnostics\n- Send `lastErrorCode` when reporting a degraded/retry state\n\n**Security Notes:**\n- Do not expose connector credentials in logs or metrics labels\n- Treat this endpoint as machine-only\n\n**Error Handling:**\n- `400`: Validation error (invalid payload)\n- `401`: Invalid connector credentials / unauthorized connector\n- `500`: Internal server error\n    ",
+        "operationId": "ConnectorController_heartbeatEndpoint",
+        "parameters": [
+          {
+            "name": "connectorId",
+            "required": true,
+            "in": "path",
+            "description": "Connector identifier",
+            "schema": {
+              "example": "conn_123",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorHeartbeatDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Heartbeat accepted"
+          },
+          "400": {
+            "description": "Validation error (invalid payload)"
+          },
+          "401": {
+            "description": "Invalid connector credential"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Connector heartbeat (agent-authenticated)",
+        "tags": [
+          "Connector Agent"
+        ]
+      }
+    },
+    "/api/v1/connectors/{connectorId}/work": {
+      "post": {
+        "description": "\n**Fetch Connector Work Assignment (Machine-to-Machine)**\n\nReturns the current work assignment/configuration for a connector agent (source config, selection, checkpoints, and sync instructions).\n\n**Authentication:**\n- `@Public()` for user JWT auth, but **connector-authenticated** in the use case\n- Requires valid `connectorId` + connector credential\n- Credential may be provided in body (`connectorCredential`) or `x-connector-credential` header (header fallback supported here)\n\n**Process:**\n1. Validates connector identity and credential\n2. Loads connector assignment and related data source config\n3. Resolves selection/sensitive-field rules and sync checkpoints\n4. Returns a work payload instructing the agent what to do next (e.g. snapshot/cdc/paused)\n\n**Agent Usage Notes:**\n- Prefer this POST endpoint for reliable credential transport\n- Poll on an interval; back off on errors\n- Treat returned config as authoritative for the current cycle\n\n**Security Notes:**\n- Work payload should contain only metadata/config needed by the agent\n- Secrets must not be logged; credential is verified by hash\n\n**Error Handling:**\n- `400`: Validation error (missing/invalid payload)\n- `401`: Invalid connector credential\n- `500`: Internal server error\n    ",
+        "operationId": "ConnectorController_postWork",
+        "parameters": [
+          {
+            "name": "connectorId",
+            "required": true,
+            "in": "path",
+            "description": "Connector identifier",
+            "schema": {
+              "example": "conn_123",
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-connector-credential",
+            "required": false,
+            "in": "header",
+            "description": "Connector credential (alternative to body field)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorAuthDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Connector work assignment returned"
+          },
+          "400": {
+            "description": "Validation error (missing/invalid payload)"
+          },
+          "401": {
+            "description": "Invalid connector credential"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Get assigned source work/config for connector (agent-authenticated)",
+        "tags": [
+          "Connector Agent"
+        ]
+      }
+    },
+    "/api/v1/connectors/{connectorId}/events": {
+      "post": {
+        "description": "\n**Ingest Connector Event Batch (Machine-to-Machine)**\n\nAccepts a batch of snapshot/CDC events from a connector agent and applies idempotent ingestion into the sync pipeline.\n\n**Authentication:**\n- `@Public()` for user JWT auth, but **connector-authenticated** in the use case\n- Requires valid `connectorId` + `connectorCredential`\n\n**Process:**\n1. Validates connector identity and credential\n2. Validates batch metadata (`streamKey`, `kind`, events payload)\n3. Applies selection/sensitive-field rules (mask/exclude) before persistence downstream\n4. Persists events/checkpoint progress idempotently (safe for retries)\n5. Records dead-letter entries for rejected/invalid events where applicable\n6. Returns ingestion result/counters\n\n**Idempotency & Retry Behavior:**\n- Agents may retry the same batch safely (duplicate deliveries should be deduped)\n- Checkpoints advance according to successful ingestion rules\n- Use stable event IDs from the agent for deterministic dedupe\n\n**Security Notes:**\n- Payload may contain source row data; handle as sensitive\n- Never log raw event payloads or connector credentials\n- Selection/sensitive-field enforcement is mandatory before sink emission\n\n**Error Handling:**\n- `400`: Validation error (invalid batch payload)\n- `401`: Invalid connector credential\n- `500`: Internal server error\n    ",
+        "operationId": "ConnectorController_ingestEvents",
+        "parameters": [
+          {
+            "name": "connectorId",
+            "required": true,
+            "in": "path",
+            "description": "Connector identifier",
+            "schema": {
+              "example": "conn_123",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorIngestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Batch ingested (idempotent)"
+          },
+          "400": {
+            "description": "Validation error (invalid batch payload)"
+          },
+          "401": {
+            "description": "Invalid connector credential"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Ingest a batch of CDC/snapshot events (agent-authenticated, idempotent)",
+        "tags": [
+          "Connector Agent"
+        ]
+      }
+    },
+    "/api/v1/connectors/{connectorId}/discovery": {
+      "post": {
+        "description": "\n**Report Connector Schema Discovery (Machine-to-Machine)**\n\nAccepts schema discovery metadata reported by the connector agent (tables/columns/types), not row data.\n\n**Authentication:**\n- `@Public()` for user JWT auth, but **connector-authenticated** in the use case\n- Requires valid `connectorId` + `connectorCredential`\n\n**Process:**\n1. Validates connector identity and credential\n2. Validates discovery payload shape\n3. Stores discovered schema metadata for the assigned data source\n4. Updates discovery timestamps/hash metadata used for schema-drift detection\n5. Returns acknowledgement\n\n**Payload Expectations:**\n- Metadata only (schemas/tables/columns/data types/nullability/etc.)\n- No source row contents should be sent in this endpoint\n\n**Security Notes:**\n- Do not log connector credentials\n- Treat schema metadata as tenant-scoped sensitive metadata\n\n**Error Handling:**\n- `400`: Validation error (invalid discovery payload)\n- `401`: Invalid connector credential\n- `500`: Internal server error\n    ",
+        "operationId": "ConnectorController_discovery",
+        "parameters": [
+          {
+            "name": "connectorId",
+            "required": true,
+            "in": "path",
+            "description": "Connector identifier",
+            "schema": {
+              "example": "conn_123",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorDiscoveryDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Discovery metadata accepted"
+          },
+          "400": {
+            "description": "Validation error (invalid discovery payload)"
+          },
+          "401": {
+            "description": "Invalid connector credential"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Report discovered schema metadata (agent-authenticated, metadata only)",
+        "tags": [
+          "Connector Agent"
         ]
       }
     }
@@ -4152,6 +6144,249 @@
         },
         "required": [
           "newOwnerUserId"
+        ]
+      },
+      "RegisterDataSourceDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Prod payments DB"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "postgresql",
+              "mongodb",
+              "mysql",
+              "mssql"
+            ],
+            "default": "postgresql"
+          },
+          "host": {
+            "type": "string",
+            "example": "db.example.com"
+          },
+          "port": {
+            "type": "number",
+            "example": 5432
+          },
+          "database_name": {
+            "type": "string",
+            "example": "payments"
+          },
+          "tls_mode": {
+            "type": "string",
+            "enum": [
+              "require",
+              "disable"
+            ],
+            "default": "require"
+          },
+          "credential": {
+            "type": "string",
+            "description": "Secret connection credential/URI. Accepted only at creation/rotation; NEVER returned.",
+            "example": "postgresql://readonly:***@db.example.com:5432/payments"
+          },
+          "source_config": {
+            "type": "object",
+            "description": "Engine-specific, versioned options (no plaintext secrets).",
+            "example": {
+              "configVersion": 1
+            }
+          }
+        },
+        "required": [
+          "name",
+          "engine"
+        ]
+      },
+      "SelectionTableDto": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "example": "public"
+          },
+          "name": {
+            "type": "string",
+            "example": "payments"
+          },
+          "columns": {
+            "description": "Selected columns; empty/omit = all (subject to sensitive rules)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "SensitiveFieldRuleDto": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "example": "payments"
+          },
+          "field": {
+            "type": "string",
+            "example": "card_number"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "exclude",
+              "mask"
+            ]
+          }
+        },
+        "required": [
+          "table",
+          "field",
+          "action"
+        ]
+      },
+      "UpdateDataSourceSelectionDto": {
+        "type": "object",
+        "properties": {
+          "selectedTables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelectionTableDto"
+            }
+          },
+          "sensitiveFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SensitiveFieldRuleDto"
+            }
+          }
+        },
+        "required": [
+          "selectedTables"
+        ]
+      },
+      "RotateDataSourceCredentialDto": {
+        "type": "object",
+        "properties": {
+          "credential": {
+            "type": "string",
+            "description": "New secret connection credential/URI. Accepted only for rotation; NEVER returned."
+          }
+        },
+        "required": [
+          "credential"
+        ]
+      },
+      "ConnectorHeartbeatDto": {
+        "type": "object",
+        "properties": {
+          "connectorCredential": {
+            "type": "string",
+            "description": "One-time connector credential (never stored in cleartext)."
+          },
+          "agentVersion": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lastErrorCode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connectorCredential"
+        ]
+      },
+      "ConnectorAuthDto": {
+        "type": "object",
+        "properties": {
+          "connectorCredential": {
+            "type": "string",
+            "description": "One-time connector credential (never stored in cleartext)."
+          }
+        },
+        "required": [
+          "connectorCredential"
+        ]
+      },
+      "ConnectorEventDto": {
+        "type": "object",
+        "properties": {
+          "eventId": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "eventTime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "eventId"
+        ]
+      },
+      "ConnectorIngestDto": {
+        "type": "object",
+        "properties": {
+          "connectorCredential": {
+            "type": "string",
+            "description": "One-time connector credential (never stored in cleartext)."
+          },
+          "streamKey": {
+            "type": "string",
+            "default": "default"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "snapshot",
+              "cdc",
+              "discovery"
+            ]
+          },
+          "checkpoint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectorEventDto"
+            }
+          }
+        },
+        "required": [
+          "connectorCredential"
+        ]
+      },
+      "ConnectorDiscoveryDto": {
+        "type": "object",
+        "properties": {
+          "connectorCredential": {
+            "type": "string",
+            "description": "One-time connector credential (never stored in cleartext)."
+          },
+          "discoveredSchema": {
+            "type": "array",
+            "description": "Discovered schema metadata only (no row values)."
+          }
+        },
+        "required": [
+          "connectorCredential"
         ]
       }
     }

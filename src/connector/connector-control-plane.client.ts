@@ -2,6 +2,12 @@ import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { HttpService } from "@nestjs/axios";
 import { firstValueFrom } from "rxjs";
+import { ConnectorControlPlanePath, ConnectorEnvKey } from "@/common/enums";
+
+const CONNECTOR_DEFAULT_BASE_URL = "http://127.0.0.1:3000/api/v1" as const;
+const CONNECTOR_DEFAULT_VERSION = "onapulse-connector/0.2.0" as const;
+const CONNECTOR_REQUEST_TIMEOUT_MS = 15_000 as const;
+const CONNECTOR_JSON_CONTENT_TYPE = "application/json" as const;
 
 export type ConnectorWork = {
   connectorId: string;
@@ -31,9 +37,9 @@ export class ConnectorControlPlaneClient {
     private readonly config: ConfigService,
     private readonly http: HttpService,
   ) {
-    this.baseUrl = (this.config.get<string>("CONTROL_PLANE_URL") || "http://127.0.0.1:3000/api/v1").replace(/\/+$/, "");
-    this.connectorId = this.config.get<string>("CONNECTOR_ID") || "";
-    this.connectorCredential = this.config.get<string>("CONNECTOR_CREDENTIAL") || "";
+    this.baseUrl = (this.config.get<string>(ConnectorEnvKey.CONTROL_PLANE_URL) || CONNECTOR_DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.connectorId = this.config.get<string>(ConnectorEnvKey.CONNECTOR_ID) || "";
+    this.connectorCredential = this.config.get<string>(ConnectorEnvKey.CONNECTOR_CREDENTIAL) || "";
   }
 
   getId() {
@@ -46,48 +52,49 @@ export class ConnectorControlPlaneClient {
 
   assertConfigured() {
     const missing: string[] = [];
-    if (!this.baseUrl) missing.push("CONTROL_PLANE_URL");
-    if (!this.connectorId) missing.push("CONNECTOR_ID");
-    if (!this.connectorCredential) missing.push("CONNECTOR_CREDENTIAL");
-    if (!this.config.get<string>("SOURCE_CREDENTIAL")) missing.push("SOURCE_CREDENTIAL");
+    if (!this.baseUrl) missing.push(ConnectorEnvKey.CONTROL_PLANE_URL);
+    if (!this.connectorId) missing.push(ConnectorEnvKey.CONNECTOR_ID);
+    if (!this.connectorCredential) missing.push(ConnectorEnvKey.CONNECTOR_CREDENTIAL);
+    if (!this.config.get<string>(ConnectorEnvKey.SOURCE_CREDENTIAL)) missing.push(ConnectorEnvKey.SOURCE_CREDENTIAL);
     if (missing.length) {
       throw new Error(`Connector runtime is not configured. Missing env: ${missing.join(", ")}`);
     }
   }
 
-  private async post<T = any>(path: string, body: Record<string, unknown>): Promise<T> {
+  private async post<T = unknown>(path: string, body: Record<string, unknown>): Promise<T> {
     try {
       const res = await firstValueFrom(
-        this.http.post(`${this.baseUrl}${path}`, {
+        this.http.post<T>(`${this.baseUrl}${path}`, {
           connectorCredential: this.connectorCredential,
           ...body,
         }, {
-          headers: { "content-type": "application/json" },
-          timeout: 15000,
+          headers: { "content-type": CONNECTOR_JSON_CONTENT_TYPE },
+          timeout: CONNECTOR_REQUEST_TIMEOUT_MS,
         }),
       );
-      return res.data as T;
-    } catch (error: any) {
-      const data = error?.response?.data;
-      const msg = data?.error?.message || data?.message || error?.message || "Control plane request failed";
+      return res.data;
+    } catch (error: unknown) {
+      const err = error as { response?: { data?: { error?: { message?: string }; message?: string } }; message?: string };
+      const data = err?.response?.data;
+      const msg = data?.error?.message || data?.message || err?.message || "Control plane request failed";
       throw new Error(String(msg));
     }
   }
 
-  async heartbeat(version = "0.1.0", safeErrorCode?: string | null, meta: Record<string, unknown> = {}) {
-    return this.post(`/connectors/${this.connectorId}/heartbeat`, { version, safeErrorCode, meta });
+  async heartbeat(version = CONNECTOR_DEFAULT_VERSION, safeErrorCode?: string | null, meta: Record<string, unknown> = {}) {
+    return this.post(`/connectors/${this.connectorId}${ConnectorControlPlanePath.HEARTBEAT}`, { version, safeErrorCode, meta });
   }
 
   async getWork(): Promise<ConnectorWork> {
-    const res = await this.post<{ data?: { work?: ConnectorWork } }>(`/connectors/${this.connectorId}/work`, {});
+    const res = await this.post<{ data?: { work?: ConnectorWork } }>(`/connectors/${this.connectorId}${ConnectorControlPlanePath.WORK}`, {});
     return res?.data?.work as ConnectorWork;
   }
 
-  async reportDiscovery(discoveredSchema: any[]) {
-    return this.post(`/connectors/${this.connectorId}/discovery`, { discoveredSchema });
+  async reportDiscovery(discoveredSchema: unknown[]) {
+    return this.post(`/connectors/${this.connectorId}${ConnectorControlPlanePath.DISCOVERY}`, { discoveredSchema });
   }
 
-  async ingest(input: { streamKey: string; kind: "snapshot" | "cdc"; checkpoint?: any; events: any[] }) {
-    return this.post(`/connectors/${this.connectorId}/events`, input);
+  async ingest(input: { streamKey: string; kind: "snapshot" | "cdc"; checkpoint?: unknown; events: unknown[] }) {
+    return this.post(`/connectors/${this.connectorId}${ConnectorControlPlanePath.EVENTS}`, input);
   }
 }

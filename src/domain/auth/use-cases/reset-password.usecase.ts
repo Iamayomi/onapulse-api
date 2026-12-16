@@ -28,6 +28,7 @@ export class ResetPasswordUseCase {
   ) {}
 
   async execute(payload: ResetPasswordDto): Promise<IApiResponse<null>> {
+    this.logger.entry('Executing ResetPasswordUseCase', { hasReference: !!payload.reference });
     try {
       const { reference, otp, email, new_password } = payload;
 

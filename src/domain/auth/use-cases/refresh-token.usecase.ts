@@ -35,6 +35,7 @@ export class RefreshTokenUseCase {
   async execute(
     data: RefreshTokenDto,
   ): Promise<IApiResponse<RefreshTokenData>> {
+    this.logger.entry('Executing RefreshTokenUseCase', { hasRefreshToken: !!data.refresh_token });
     try {
       const payload = await this.jwtValidation.validateToken(
         data.refresh_token,

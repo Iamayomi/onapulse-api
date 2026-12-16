@@ -288,6 +288,10 @@ export const configurationFactory = (): EnvironmentConfig => {
 
   // ClickHouse Analytics Configuration
   const clickhouse: ClickHouseConfig = {
+    enabled: parseBoolean(
+      process.env.CLICKHOUSE_ENABLED,
+      !!(process.env.CLICKHOUSE_URL || process.env.CLICKHOUSE_HOST),
+    ),
     url: process.env.CLICKHOUSE_URL || "",
     host: process.env.CLICKHOUSE_HOST || "localhost",
     port: parseNumber(process.env.CLICKHOUSE_PORT, 8123),
@@ -295,6 +299,13 @@ export const configurationFactory = (): EnvironmentConfig => {
     password: process.env.CLICKHOUSE_PASSWORD || "",
     database: process.env.CLICKHOUSE_DATABASE || "onapulse",
     request_timeout_ms: parseNumber(process.env.CLICKHOUSE_REQUEST_TIMEOUT_MS, 10000),
+    backfill: {
+      enabled: parseBoolean(process.env.CLICKHOUSE_BACKFILL_WORKER_ENABLED, false),
+      interval_ms: parseNumber(process.env.CLICKHOUSE_BACKFILL_INTERVAL_MS, 60000),
+      startup_delay_ms: parseNumber(process.env.CLICKHOUSE_BACKFILL_STARTUP_DELAY_MS, 5000),
+      batch_limit: parseNumber(process.env.CLICKHOUSE_BACKFILL_BATCH_LIMIT, 500),
+      source_scan_limit: parseNumber(process.env.CLICKHOUSE_BACKFILL_SOURCE_SCAN_LIMIT, 100),
+    },
   };
 
   const config: EnvironmentConfig = {

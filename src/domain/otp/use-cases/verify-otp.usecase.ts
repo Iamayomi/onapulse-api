@@ -25,6 +25,7 @@ export class VerifyOtpUseCase {
   ) {}
 
   async execute(data: VerifyOtpInput): Promise<IApiResponse<VerifyOtpData>> {
+    this.logger.entry('Executing VerifyOtpUseCase', { hasEmail: !!data.email });
     try {
       const { email, code } = data;
 

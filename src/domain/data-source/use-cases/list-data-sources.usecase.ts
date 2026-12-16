@@ -14,6 +14,7 @@ export class ListDataSourcesUseCase {
   async execute(
     organizationId: string,
   ): Promise<IApiResponse<{ sources: DataSourceSafeView[] }>> {
+    this.logger.entry('Executing ListDataSourcesUseCase', { organizationId });
     try {
       const rows = await this.dataSourceRepo.listForOrg(organizationId);
       return ResponseBuilder.success(

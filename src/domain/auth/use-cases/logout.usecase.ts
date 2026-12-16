@@ -22,6 +22,7 @@ export class LogoutUseCase {
   ) {}
 
   async execute(data: LogoutDto) {
+    this.logger.entry('Executing LogoutUseCase', { hasAccessToken: !!data.access_token });
     try {
       const payload = await this.jwtValidation.validateToken(data.access_token);
 

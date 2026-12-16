@@ -10,7 +10,7 @@ import {
   createNotFoundError,
   createPermissionDeniedError,
 } from "@/common/responses";
-import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { RecordAuditEventUseCase } from "@/domain/audit/use-cases/record-audit-event.usecase";
 import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
 import { RemoveOrganizationMemberInput } from "../interface/organization.interface";
 import { OrganizationPolicy } from "../policies/organization.policy";
@@ -32,11 +32,12 @@ export class RemoveOrganizationMemberUseCase {
   constructor(
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly policy: OrganizationPolicy,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
     @Inject(DataSource) private readonly dataSource: DataSource,
   ) {}
 
   async execute(input: RemoveOrganizationMemberInput): Promise<IApiResponse> {
+    this.logger.entry('Executing RemoveOrganizationMemberUseCase', { organizationId: input.organizationId, actorUserId: input.actorUserId, memberUserId: input.memberUserId });
     try {
       const actor = await this.membershipRepo.findActiveMembershipDomain(
         input.organizationId,
@@ -107,7 +108,7 @@ export class RemoveOrganizationMemberUseCase {
         return ResponseBuilder.error(createNotFoundError("Membership", "userId"));
       }
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
         action: "membership.revoked",

@@ -22,6 +22,7 @@ export class SuspendUserUseCase {
   async execute(
     data: SuspendUserInput,
   ): Promise<IApiResponse<SuspendUserData>> {
+    this.logger.entry('Executing SuspendUserUseCase', { userId: data.userId });
     try {
       const user = await this.userRepo.findByIdDomain(data.userId);
       if (!user) {

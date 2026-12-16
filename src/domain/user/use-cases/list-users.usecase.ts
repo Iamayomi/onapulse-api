@@ -19,6 +19,7 @@ export class ListUsersUseCase {
   async execute(
     data: ListUsersQueryDto,
   ): Promise<IApiResponse<GetAllUsersData>> {
+    this.logger.entry('Executing ListUsersUseCase', { page: data.page, limit: data.limit, status: data.status, includeDeleted: data.includeDeleted });
     try {
       const safePage = Math.max(1, data.page ?? 1);
       const safeLimit = Math.min(Math.max(1, data.limit ?? 10), 100);

@@ -27,6 +27,7 @@ export class ResendVerificationUseCase {
   ) {}
 
   async execute(email: string): Promise<IApiResponse<ResendVerificationData>> {
+    this.logger.entry('Executing ResendVerificationUseCase', { channel: 'email' });
     try {
       const user = await this.userRepo.findByEmail(email);
 

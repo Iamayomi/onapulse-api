@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createClient, type ClickHouseClient } from "@clickhouse/client";
-import { CLICKHOUSE_CONSTANTS, type ClickHouseTableName } from "@/common/constants/clickhouse.constants";
+import { ClickHouseTable } from "@/common/enums";
 import { StructuredLogger } from "@/common/logging/structured-logger";
 import type { ClickHouseConfig, EnvironmentConfig } from "@/config";
 
@@ -17,7 +17,7 @@ export class ClickHouseService {
   }
 
   isEnabled(): boolean {
-    return !!(this.clickhouse.url || this.clickhouse.host);
+    return this.clickhouse.enabled;
   }
 
   private async getClient(): Promise<ClickHouseClient | null> {
@@ -31,16 +31,14 @@ export class ClickHouseService {
 
   private async init(): Promise<ClickHouseClient | null> {
     try {
-      const url =
-        this.clickhouse.url ||
-        `http://${this.clickhouse.host || CLICKHOUSE_CONSTANTS.DEFAULT_HOST}:${this.clickhouse.port || CLICKHOUSE_CONSTANTS.DEFAULT_PORT}`;
+      const url = this.clickhouse.url || `http://${this.clickhouse.host}:${this.clickhouse.port}`;
 
       const client = createClient({
         url,
-        username: this.clickhouse.username || CLICKHOUSE_CONSTANTS.DEFAULT_USERNAME,
-        password: this.clickhouse.password ?? CLICKHOUSE_CONSTANTS.DEFAULT_PASSWORD,
-        database: this.clickhouse.database || CLICKHOUSE_CONSTANTS.DEFAULT_DATABASE,
-        request_timeout: this.clickhouse.request_timeout_ms || CLICKHOUSE_CONSTANTS.REQUEST_TIMEOUT_MS,
+        username: this.clickhouse.username,
+        password: this.clickhouse.password,
+        database: this.clickhouse.database,
+        request_timeout: this.clickhouse.request_timeout_ms,
       });
 
       await this.ensureSchema(client);
@@ -55,9 +53,9 @@ export class ClickHouseService {
   }
 
   private async ensureSchema(client: ClickHouseClient): Promise<void> {
-    const db = this.clickhouse.database || CLICKHOUSE_CONSTANTS.DEFAULT_DATABASE;
-    const ingestedEventsTable = `${db}.${CLICKHOUSE_CONSTANTS.TABLES.INGESTED_EVENTS}`;
-    const currentStateTable = `${db}.${CLICKHOUSE_CONSTANTS.TABLES.CURRENT_STATE}`;
+    const db = this.clickhouse.database;
+    const ingestedEventsTable = `${db}.${ClickHouseTable.INGESTED_EVENTS}`;
+    const currentStateTable = `${db}.${ClickHouseTable.CURRENT_STATE}`;
 
     await client.command({ query: `CREATE DATABASE IF NOT EXISTS ${db}` });
     await client.command({
@@ -104,14 +102,14 @@ export class ClickHouseService {
   }
 
   async insertEvents(rows: Array<Record<string, unknown>>): Promise<boolean> {
-    return this.insertRows(CLICKHOUSE_CONSTANTS.TABLES.INGESTED_EVENTS, rows);
+    return this.insertRows(ClickHouseTable.INGESTED_EVENTS, rows);
   }
 
   async insertCurrentState(rows: Array<Record<string, unknown>>): Promise<boolean> {
-    return this.insertRows(CLICKHOUSE_CONSTANTS.TABLES.CURRENT_STATE, rows);
+    return this.insertRows(ClickHouseTable.CURRENT_STATE, rows);
   }
 
-  private async insertRows(table: ClickHouseTableName, rows: Array<Record<string, unknown>>): Promise<boolean> {
+  private async insertRows(table: ClickHouseTable, rows: Array<Record<string, unknown>>): Promise<boolean> {
     const client = await this.getClient();
     if (!client || rows.length === 0) return false;
     try {

@@ -29,6 +29,7 @@ export class ChangePasswordUseCase {
     userId: string;
     dto: ChangePasswordDto;
   }): Promise<IApiResponse<null>> {
+    this.logger.entry('Executing ChangePasswordUseCase', { userId: data.userId });
     try {
       const { userId, dto } = data;
 

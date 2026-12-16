@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { DataSourceStatus } from '@/common';
+import { AuditAction, AuditResourceType, DataSourceStatus } from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
 import { StructuredLogger } from '@/common/logging/structured-logger';
 import { ResponseBuilder, createNotFoundError } from '@/common/responses';
-import { RecordAuditEventService } from '@/domain/audit/record-audit-event.service';
+import { RecordAuditEventUseCase } from '@/domain/audit/use-cases/record-audit-event.usecase';
 import { DataSourceRepository } from '@/infrastructure/database/data-source/data-source.repository';
 import { toSafeDataSourceView } from '../data-source.mapper';
 import { DataSourceSafeView } from '../interface/data-source.interface';
@@ -13,7 +13,7 @@ export class PauseDataSourceUseCase {
   private readonly logger = new StructuredLogger(PauseDataSourceUseCase.name);
   constructor(
     private readonly dataSourceRepo: DataSourceRepository,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
   ) {}
 
   async execute(input: {
@@ -22,6 +22,7 @@ export class PauseDataSourceUseCase {
     actorUserId: string;
     requestId?: string;
   }): Promise<IApiResponse<{ source: DataSourceSafeView }>> {
+    this.logger.entry('Executing PauseDataSourceUseCase', { organizationId: input?.organizationId, dataSourceId: input?.dataSourceId, actorUserId: input?.actorUserId, requestId: input?.requestId });
     try {
       const existing = await this.dataSourceRepo.findByIdForOrg(
         input.dataSourceId,
@@ -34,11 +35,11 @@ export class PauseDataSourceUseCase {
         input.organizationId,
         { status: DataSourceStatus.PAUSED, safe_error_code: null },
       );
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
-        action: 'data_source.paused',
-        resource_type: 'data_source',
+        action: AuditAction.DATA_SOURCE_PAUSED,
+        resource_type: AuditResourceType.DATA_SOURCE,
         resource_id: existing.id,
         request_id: input.requestId,
       });

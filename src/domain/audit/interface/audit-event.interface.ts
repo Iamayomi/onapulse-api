@@ -1,3 +1,5 @@
+import { AuditAction, AuditResourceType } from "@/common";
+
 /**
  * Persistence-backed audit event fields. Mirrors `audit-event.entity.ts`.
  */
@@ -5,8 +7,8 @@ export interface AuditEventProps {
   id?: string;
   organization_id?: string | null;
   actor_user_id?: string | null;
-  action: string;
-  resource_type?: string | null;
+  action: AuditAction | string;
+  resource_type?: AuditResourceType | string | null;
   resource_id?: string | null;
   metadata?: Record<string, unknown>;
   request_id?: string | null;
@@ -20,8 +22,8 @@ export interface AuditEventData {
   id: string;
   organizationId: string | null;
   actorUserId: string | null;
-  action: string;
-  resourceType: string | null;
+  action: AuditAction | string;
+  resourceType: AuditResourceType | string | null;
   resourceId: string | null;
   metadata: Record<string, unknown>;
   requestId: string | null;
@@ -35,8 +37,8 @@ export interface AuditEventData {
 export interface RecordAuditEventInput {
   organization_id?: string | null;
   actor_user_id?: string | null;
-  action: string;
-  resource_type?: string | null;
+  action: AuditAction | string;
+  resource_type?: AuditResourceType | string | null;
   resource_id?: string | null;
   metadata?: Record<string, unknown>;
   request_id?: string | null;

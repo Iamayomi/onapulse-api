@@ -9,6 +9,16 @@ export enum DataSourceConnectionMode {
   CONNECTOR_AGENT = "connector_agent",
 }
 
+export enum DataSourceTlsMode {
+  REQUIRE = "require",
+  DISABLE = "disable",
+}
+
+export enum SensitiveFieldAction {
+  EXCLUDE = "exclude",
+  MASK = "mask",
+}
+
 export enum DataSourceStatus {
   PENDING = "pending",
   TESTING = "testing",
