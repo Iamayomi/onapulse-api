@@ -181,6 +181,44 @@ export class ConnectorSyncService {
     }
   }
 
+  private async ensurePgLogicalSetup(work: ConnectorWork, tables: any[], cred: string): Promise<{ slot: string; publication: string | null; startLsn: string | null }> {
+    const cfg = (work.dataSource.source_config ?? {}) as any;
+    const slot = String(cfg.logicalSlot);
+    const publication = cfg.logicalPublication ? String(cfg.logicalPublication) : `onapulse_${work.dataSource.id.replace(/-/g, "").slice(0, 16)}`;
+    const autoProvision = cfg.autoProvisionLogical === true;
+    const { Client } = await import("pg");
+    const ssl = work.dataSource.tls_mode === "disable" ? false : { rejectUnauthorized: true };
+    const client = new Client({ connectionString: cred, ssl, connectionTimeoutMillis: 8000 });
+    await client.connect();
+    try {
+      const lsnRes = await client.query("SELECT pg_current_wal_lsn()::text AS lsn");
+      const startLsn = (lsnRes.rows?.[0]?.lsn as string) || null;
+
+      if (autoProvision) {
+        // Publication for selected tables (best-effort; requires CREATE privilege).
+        const tableRefs = tables.map((t) => `${this.quoteIdent('postgresql', t.schema)}.${this.quoteIdent('postgresql', t.name)}`);
+        const pubRes = await client.query("SELECT 1 FROM pg_publication WHERE pubname = $1", [publication]);
+        if (pubRes.rowCount === 0) {
+          if (tableRefs.length > 0) {
+            await client.query(`CREATE PUBLICATION ${this.quoteIdent('postgresql', publication)} FOR TABLE ${tableRefs.join(", ")}`);
+          } else {
+            await client.query(`CREATE PUBLICATION ${this.quoteIdent('postgresql', publication)} FOR ALL TABLES`);
+          }
+        }
+
+        // Slot (best-effort; requires replication privilege).
+        const slotRes = await client.query("SELECT 1 FROM pg_replication_slots WHERE slot_name = $1", [slot]);
+        if (slotRes.rowCount === 0) {
+          await client.query("SELECT pg_create_logical_replication_slot($1, 'pgoutput')", [slot]);
+        }
+      }
+
+      return { slot, publication, startLsn };
+    } finally {
+      await client.end().catch(() => {});
+    }
+  }
+
   private async readRows(engine: string, work: ConnectorWork, cred: string, t: any, limit: number, offset = 0): Promise<any[]> {
     const ref = this.tableRef(engine, t);
     const orderCol = this.pickOrderColumn(t.columns || []);
@@ -355,19 +393,35 @@ export class ConnectorSyncService {
   private async incrementalPgLogical(work: ConnectorWork) {
     const cred = process.env.SOURCE_CREDENTIAL || "";
     const cfg = (work.dataSource.source_config ?? {}) as any;
-    const slot = String(cfg.logicalSlot);
-    const publication = cfg.logicalPublication ? String(cfg.logicalPublication) : undefined;
+    const configuredSlot = String(cfg.logicalSlot);
+    const configuredPublication = cfg.logicalPublication ? String(cfg.logicalPublication) : undefined;
     const streamKey = "postgres:logical";
     const cp = this.checkpointFor(work, streamKey);
     const tableCheckpoints = (work.checkpoints || []).filter((c) => String(c.streamKey || "").includes(".")).map((c: any) => c.checkpoint || {});
     const snapshotLsn = cp.lsn || cp.snapshotLsn || tableCheckpoints.find((c: any) => c.snapshotLsn)?.snapshotLsn || null;
+
+    // Best-effort provisioning (only when explicitly enabled) to make logical mode runnable.
+    let slot = configuredSlot;
+    let publication = configuredPublication ?? null;
+    let provisionedStartLsn: string | null = null;
+    if (cfg.autoProvisionLogical === true) {
+      try {
+        const setup = await this.ensurePgLogicalSetup(work, [], cred);
+        slot = setup.slot || configuredSlot;
+        publication = setup.publication ?? publication;
+        provisionedStartLsn = setup.startLsn;
+      } catch {
+        // fall back to configured values; runtime will report safe error if slot/publication missing
+      }
+    }
+
     // @ts-ignore optional dependency used by connector runtime
     const mod = await import("pg-logical-replication");
     const { LogicalReplicationService, PgoutputPlugin } = mod as any;
     const service = new LogicalReplicationService({ connectionString: cred }, { acknowledge: { auto: false, timeoutSeconds: 0 } });
     const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: publication ? [publication] : [] });
     const events: any[] = [];
-    let lastLsn: string | null = snapshotLsn;
+    let lastLsn: string | null = snapshotLsn || provisionedStartLsn;
     const flush = async () => {
       if (!events.length) return;
       await this.cp.ingest({
