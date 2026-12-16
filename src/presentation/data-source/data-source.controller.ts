@@ -207,4 +207,43 @@ export class DataSourceController {
       requestId: RequestContextUtil.getRequestId(req as any),
     });
   }
+
+  @Get(":dataSourceId/dead-letters")
+  @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
+  @ApiOperation({ summary: "List sync dead-letter/rejected events (metadata only)" })
+  async deadLetters(@Param() params: DataSourceParamDto) {
+    return this.listDeadLetters.execute(params.organizationId, params.dataSourceId);
+  }
+
+  @Post(":dataSourceId/dead-letters/:deadLetterId/resolve")
+  @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Mark a dead-letter as resolved (operator action)" })
+  async resolveDead(@HttpUserId() actorUserId: string, @Param() params: any, @Req() req: ReqWithId) {
+    return this.resolveDeadLetter.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, deadLetterId: params.deadLetterId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any) });
+  }
+
+  @Post(":dataSourceId/dead-letters/replay")
+  @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Replay unresolved dead-letter events through ingest" })
+  async replayDead(@HttpUserId() actorUserId: string, @Param() params: DataSourceParamDto, @Req() req: ReqWithId) {
+    return this.replayDeadLetters.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any) });
+  }
+
+  @Post(":dataSourceId/sync/backfill-clickhouse")
+  @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Chunked Postgres->ClickHouse backfill (idempotent)" })
+  async backfill(@HttpUserId() actorUserId: string, @Param() params: DataSourceParamDto, @Body() body: { resetCursor?: boolean; limit?: number } = {}, @Req() req: ReqWithId) {
+    return this.backfillClickHouse.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any), resetCursor: !!body?.resetCursor, limit: body?.limit });
+  }
+
+  @Post(":dataSourceId/sync/reset")
+  @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Reset sync checkpoints to force a resnapshot on next connector cycle" })
+  async reset(@HttpUserId() actorUserId: string, @Param() params: DataSourceParamDto, @Req() req: ReqWithId) {
+    return this.resetSync.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any) });
+  }
 }

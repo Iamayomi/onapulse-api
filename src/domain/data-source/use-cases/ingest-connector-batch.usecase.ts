@@ -14,7 +14,16 @@ import { CurrentStateRecordRepository } from "@/infrastructure/database/current-
 import { ClickHouseService } from "@/infrastructure/clickhouse/clickhouse.service";
 import { SyncDeadLetterRepository } from "@/infrastructure/database/sync-dead-letter/sync-dead-letter.repository";
 
-type InEvent = { eventId: string; table?: string; op?: string; payload?: Record<string, unknown>; eventTime?: string };
+type InEvent = {
+  eventId: string;
+  table?: string;
+  op?: string;
+  payload?: Record<string, unknown>;
+  eventTime?: string;
+  sourcePosition?: string;
+  contractVersion?: number;
+  schemaVersion?: string;
+};
 
 @Injectable()
 export class IngestConnectorBatchUseCase {
@@ -141,16 +150,20 @@ export class IngestConnectorBatchUseCase {
           const sourceEventTimeRaw = ev.eventTime ? new Date(ev.eventTime) : null;
           const sourceEventTime = sourceEventTimeRaw && !Number.isNaN(sourceEventTimeRaw.getTime()) ? sourceEventTimeRaw : null;
           const acceptedAt = new Date();
+          const sourcePosition = ev.sourcePosition ? String(ev.sourcePosition).slice(0, 255) : null;
+          const eventSchemaVersion = ev.schemaVersion ? String(ev.schemaVersion).slice(0, 64) : schemaVersion;
 
           const inserted = await this.eventRepo.insertIfNew({
             organization_id: input.organizationId,
             data_source_id: source.id,
             event_id: ev.eventId,
+            contract_version: Number(ev.contractVersion ?? 1) || 1,
+            source_position: sourcePosition,
             table_name: ev.table ?? null,
             op: ev.op ?? null,
             payload,
             mapped_payload: mapped,
-            schema_version: schemaVersion,
+            schema_version: eventSchemaVersion,
             source_event_time: sourceEventTime,
             accepted_at: acceptedAt,
           } as any);
@@ -164,7 +177,7 @@ export class IngestConnectorBatchUseCase {
               data_source_id: source.id,
               table_name: ev.table ?? "unknown",
               record_key: recordKey,
-              schema_version: schemaVersion,
+              schema_version: eventSchemaVersion,
               payload: isDelete ? {} : mapped,
               source_event_time: sourceEventTime,
               last_event_id: ev.eventId,
@@ -175,9 +188,11 @@ export class IngestConnectorBatchUseCase {
               organization_id: input.organizationId,
               data_source_id: source.id,
               event_id: ev.eventId,
+              contract_version: Number(ev.contractVersion ?? 1) || 1,
+              source_position: sourcePosition ?? "",
               table_name: ev.table ?? "",
               op: ev.op ?? "",
-              schema_version: schemaVersion,
+              schema_version: eventSchemaVersion,
               source_event_time: sourceEventTime ? sourceEventTime.toISOString() : null,
               accepted_at: acceptedAt.toISOString(),
               payload_json: JSON.stringify(payload),
@@ -236,6 +251,7 @@ export class IngestConnectorBatchUseCase {
       });
 
       await this.runRepo.finish(run.id, { status: "completed", records_in: (input.events ?? []).length, records_accepted: accepted, records_rejected: rejected, details: { duplicates } } as any);
+      await this.dataSourceRepo.markStatus(source.id, input.organizationId, { status: source.status === 'failed' ? 'degraded' as any : source.status, last_sync_at: new Date(), last_connected_at: new Date(), safe_error_code: null } as any);
 
       return ResponseBuilder.success({ accepted, duplicates, rejected, checkpointStatus }, "Batch ingested");
     } catch (error) {

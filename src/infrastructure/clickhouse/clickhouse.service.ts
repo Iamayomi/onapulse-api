@@ -52,6 +52,8 @@ export class ClickHouseService {
         organization_id String,
         data_source_id String,
         event_id String,
+        contract_version UInt32 DEFAULT 1,
+        source_position String DEFAULT '',
         table_name String,
         op String,
         schema_version String,
@@ -62,6 +64,8 @@ export class ClickHouseService {
       ) ENGINE = ReplacingMergeTree(accepted_at)
       ORDER BY (organization_id, data_source_id, event_id)
     ` });
+    await client.command({ query: `ALTER TABLE ${db}.ingested_events ADD COLUMN IF NOT EXISTS contract_version UInt32 DEFAULT 1` });
+    await client.command({ query: `ALTER TABLE ${db}.ingested_events ADD COLUMN IF NOT EXISTS source_position String DEFAULT ''` });
     await client.command({ query: `
       CREATE TABLE IF NOT EXISTS ${db}.current_state (
         organization_id String,

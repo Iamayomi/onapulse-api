@@ -8,6 +8,12 @@ export class IngestedEvent extends BaseEntity {
   @Index() @Column({ type: "uuid" }) organization_id: string;
   @Index() @Column({ type: "uuid" }) data_source_id: string;
   @Column({ type: "varchar", length: 255 }) event_id: string;
+
+  @Column({ type: "int", default: 1 })
+  contract_version: number;
+
+  @Column({ type: "varchar", length: 255, nullable: true })
+  source_position: string | null;
   @Column({ type: "varchar", length: 255, nullable: true }) table_name: string | null;
   @Column({ type: "varchar", length: 32, nullable: true }) op: string | null;
   @Column({ type: "jsonb", default: () => "'{}'" }) payload: Record<string, unknown>;

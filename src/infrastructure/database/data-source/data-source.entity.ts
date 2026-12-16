@@ -69,6 +69,17 @@ export class DataSource extends BaseEntity {
   @Column({ type: "timestamptz", nullable: true })
   last_connected_at: Date | null;
 
+  @Column({ type: "timestamptz", nullable: true })
+  last_sync_at: Date | null;
+
+  /** Cursor for chunked ClickHouse backfill (last Postgres ingested_events.id sent). */
+  @Column({ type: "varchar", length: 255, nullable: true })
+  clickhouse_events_cursor: string | null;
+
+  /** Cursor for chunked ClickHouse backfill (last Postgres current_state.id sent). */
+  @Column({ type: "varchar", length: 255, nullable: true })
+  clickhouse_state_cursor: string | null;
+
   @Column({ type: "varchar", length: 64, nullable: true })
   safe_error_code: string | null;
 

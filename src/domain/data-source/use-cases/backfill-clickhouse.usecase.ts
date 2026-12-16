@@ -19,12 +19,12 @@ export class BackfillClickHouseUseCase {
     private readonly audit: RecordAuditEventService,
   ) {}
 
-  async execute(input: { organizationId: string; dataSourceId: string; actorUserId: string; requestId?: string; limit?: number }): Promise<IApiResponse<{ enabled: boolean; eventsSent: number; statesSent: number; batches: number }>> {
+  async execute(input: { organizationId: string; dataSourceId: string; actorUserId?: string | null; requestId?: string; limit?: number; resetCursor?: boolean }): Promise<IApiResponse<{ enabled: boolean; eventsSent: number; statesSent: number; batches: number; nextEventCursor: string | null; nextStateCursor: string | null }>> {
     try {
       const source = await this.dataSourceRepo.findByIdForOrg(input.dataSourceId, input.organizationId);
       if (!source) return ResponseBuilder.error(createNotFoundError("Data source", "id"));
       if (!this.clickhouse.isEnabled()) {
-        return ResponseBuilder.success({ enabled: false, eventsSent: 0, statesSent: 0, batches: 0 }, "ClickHouse is not configured; nothing to backfill");
+        return ResponseBuilder.success({ enabled: false, eventsSent: 0, statesSent: 0, batches: 0, nextEventCursor: (source as any).clickhouse_events_cursor ?? null, nextStateCursor: (source as any).clickhouse_state_cursor ?? null }, "ClickHouse is not configured; nothing to backfill");
       }
 
       const batchSize = Math.min(Math.max(input.limit ?? 1000, 1), 5000);
@@ -33,7 +33,7 @@ export class BackfillClickHouseUseCase {
       let batches = 0;
 
       // Chunked replay from Postgres source-of-truth tables. ReplacingMergeTree makes re-inserts idempotent.
-      let afterEventId: string | undefined;
+      let afterEventId: string | undefined = input.resetCursor ? undefined : ((source as any).clickhouse_events_cursor ?? undefined);
       for (;;) {
         const events = await this.eventRepo.listForSource(input.organizationId, input.dataSourceId, afterEventId, batchSize);
         if (!events.length) break;
@@ -42,6 +42,8 @@ export class BackfillClickHouseUseCase {
           organization_id: e.organization_id,
           data_source_id: e.data_source_id,
           event_id: e.event_id,
+          contract_version: e.contract_version ?? 1,
+          source_position: e.source_position ?? "",
           table_name: e.table_name ?? "",
           op: e.op ?? "",
           schema_version: e.schema_version ?? "v1",
@@ -53,10 +55,11 @@ export class BackfillClickHouseUseCase {
         const ok = await this.clickhouse.insertEvents(chEvents);
         if (ok) eventsSent += chEvents.length;
         afterEventId = (events[events.length - 1] as any).id;
+        await this.dataSourceRepo.markStatus(source.id, input.organizationId, { clickhouse_events_cursor: afterEventId } as any);
         if (events.length < batchSize) break;
       }
 
-      let afterStateId: string | undefined;
+      let afterStateId: string | undefined = input.resetCursor ? undefined : ((source as any).clickhouse_state_cursor ?? undefined);
       for (;;) {
         const states = await this.stateRepo.listForSource(input.organizationId, input.dataSourceId, afterStateId, batchSize);
         if (!states.length) break;
@@ -75,20 +78,21 @@ export class BackfillClickHouseUseCase {
         const ok = await this.clickhouse.insertCurrentState(chStates);
         if (ok) statesSent += chStates.length;
         afterStateId = (states[states.length - 1] as any).id;
+        await this.dataSourceRepo.markStatus(source.id, input.organizationId, { clickhouse_state_cursor: afterStateId } as any);
         if (states.length < batchSize) break;
       }
 
       await this.audit.record({
         organization_id: input.organizationId,
-        actor_user_id: input.actorUserId,
+        actor_user_id: input.actorUserId ?? null,
         action: "data_source.clickhouse_backfill",
         resource_type: "data_source",
         resource_id: source.id,
-        metadata: { eventsSent, statesSent, batches, batchSize },
+        metadata: { eventsSent, statesSent, batches, batchSize, resetCursor: !!input.resetCursor },
         request_id: input.requestId,
       });
 
-      return ResponseBuilder.success({ enabled: true, eventsSent, statesSent, batches }, "ClickHouse backfill completed");
+      return ResponseBuilder.success({ enabled: true, eventsSent, statesSent, batches, nextEventCursor: afterEventId ?? null, nextStateCursor: afterStateId ?? null }, "ClickHouse backfill completed");
     } catch (error) {
       this.logger.error("ClickHouse backfill failed", error);
       return ResponseBuilder.internalError("Failed to backfill ClickHouse");

@@ -23,6 +23,8 @@ import { ResolveSyncDeadLetterUseCase } from "./use-cases/resolve-sync-dead-lett
 import { ResetDataSourceSyncUseCase } from "./use-cases/reset-data-source-sync.usecase";
 import { ReplaySyncDeadLettersUseCase } from "./use-cases/replay-sync-dead-letters.usecase";
 import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.usecase";
+import { ClickHouseBackfillWorker } from "./clickhouse-backfill.worker";
+import { ClickHouseModule } from "@/infrastructure/clickhouse/clickhouse.module";
 
 const useCases = [
   RegisterDataSourceUseCase,
@@ -50,8 +52,8 @@ const useCases = [
 ];
 
 @Module({
-  imports: [InfrastructureModule, AuditModule],
-  providers: useCases,
+  imports: [InfrastructureModule, AuditModule, ClickHouseModule],
+  providers: [...useCases, ClickHouseBackfillWorker],
   exports: useCases,
 })
 export class DataSourceModule {}

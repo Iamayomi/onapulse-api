@@ -36,6 +36,7 @@ export interface DataSourceSafeView {
   connector_id: string | null;
   last_tested_at: Date | null;
   last_connected_at: Date | null;
+  last_sync_at: Date | null;
   safe_error_code: string | null;
   has_credential: boolean;
   created_by: string | null;
