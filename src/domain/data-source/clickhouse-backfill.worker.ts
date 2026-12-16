@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { CLICKHOUSE_BACKFILL_CONSTANTS } from "@/common/constants";
 import { ClickHouseService } from "@/infrastructure/clickhouse/clickhouse.service";
 import { DataSourceRepository } from "@/infrastructure/database/data-source/data-source.repository";
 import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.usecase";
@@ -19,17 +20,19 @@ export class ClickHouseBackfillWorker implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    const enabled = (this.config.get<string>("CLICKHOUSE_BACKFILL_WORKER_ENABLED") || "false").toLowerCase() === "true";
+    const enabledRaw = this.config.get<string>(CLICKHOUSE_BACKFILL_CONSTANTS.ENV_ENABLED);
+    const enabled = (enabledRaw ?? String(CLICKHOUSE_BACKFILL_CONSTANTS.DEFAULT_ENABLED)).toLowerCase() === "true";
     if (!enabled) return;
     if (!this.clickhouse.isEnabled()) {
       this.logger.log("ClickHouse backfill worker not started: ClickHouse is not configured");
       return;
     }
-    const interval = Number(this.config.get<string>("CLICKHOUSE_BACKFILL_INTERVAL_MS") || 60000);
+    const interval = Number(
+      this.config.get<string>(CLICKHOUSE_BACKFILL_CONSTANTS.ENV_INTERVAL_MS) ?? CLICKHOUSE_BACKFILL_CONSTANTS.DEFAULT_INTERVAL_MS,
+    );
     this.logger.log(`ClickHouse backfill worker started (interval=${interval}ms)`);
     this.timer = setInterval(() => void this.tick(), interval);
-    // kick once soon
-    setTimeout(() => void this.tick(), 5000).unref?.();
+    setTimeout(() => void this.tick(), CLICKHOUSE_BACKFILL_CONSTANTS.STARTUP_DELAY_MS).unref?.();
   }
 
   async onModuleDestroy() {
@@ -41,7 +44,7 @@ export class ClickHouseBackfillWorker implements OnModuleInit, OnModuleDestroy {
     if (this.stopped || this.running) return;
     this.running = true;
     try {
-      const sources = await this.dataSourceRepo.listActive(100);
+      const sources = await this.dataSourceRepo.listActive(CLICKHOUSE_BACKFILL_CONSTANTS.SOURCE_SCAN_LIMIT);
       for (const source of sources) {
         if (this.stopped) break;
         try {
@@ -50,7 +53,7 @@ export class ClickHouseBackfillWorker implements OnModuleInit, OnModuleDestroy {
             dataSourceId: source.id,
             actorUserId: null,
             requestId: undefined,
-            limit: 500,
+            limit: CLICKHOUSE_BACKFILL_CONSTANTS.BATCH_LIMIT,
             resetCursor: false,
           });
         } catch (err) {

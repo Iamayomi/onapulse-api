@@ -6,3 +6,4 @@ export * from "./membership.enum";
 export * from "./collection.enum";
 export * from "./http-method.enum";
 export * from "./data-source.enum";
+export * from "./clickhouse.enum";
