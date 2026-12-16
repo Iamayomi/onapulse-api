@@ -406,7 +406,9 @@ export class ConnectorSyncService {
     let provisionedStartLsn: string | null = null;
     if (cfg.autoProvisionLogical === true) {
       try {
-        const setup = await this.ensurePgLogicalSetup(work, [], cred);
+        const discovered = await this.discover(work).catch(() => [] as any[]);
+        const selected = this.selectedTables(work, discovered);
+        const setup = await this.ensurePgLogicalSetup(work, selected, cred);
         slot = setup.slot || configuredSlot;
         publication = setup.publication ?? publication;
         provisionedStartLsn = setup.startLsn;
