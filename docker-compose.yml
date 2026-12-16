@@ -84,6 +84,26 @@ services:
       timeout: 5s
       retries: 5
 
+  # Optional: run the outbound connector agent as a separate process.
+  # Enable with: docker compose --profile connector up -d connector
+  # Requires CONNECTOR_ID / CONNECTOR_CREDENTIAL (from register-connector API) and SOURCE_CREDENTIAL.
+  connector:
+    profiles: ["connector"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: onapulse-connector
+    restart: unless-stopped
+    command: ["node", "dist/connector/main.js"]
+    env_file:
+      - .env
+    environment:
+      CONTROL_PLANE_URL: http://api:3000/api/v1
+      CONNECTOR_ENABLED: "true"
+    depends_on:
+      api:
+        condition: service_healthy
+
   # Web app (Next.js workspace) — add when the web workspace is scaffolded.
   # web:
   #   build:

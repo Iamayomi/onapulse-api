@@ -16,6 +16,7 @@ export function toSafeDataSourceView(entity: DataSource): DataSourceSafeView {
     connector_id: entity.connector_id,
     last_tested_at: entity.last_tested_at ?? null,
     last_connected_at: entity.last_connected_at ?? null,
+    last_sync_at: (entity as any).last_sync_at ?? null,
     safe_error_code: entity.safe_error_code ?? null,
     has_credential: !!entity.credential_secret_ref,
     created_by: entity.created_by ?? null,

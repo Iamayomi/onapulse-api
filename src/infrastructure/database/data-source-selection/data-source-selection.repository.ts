@@ -23,7 +23,7 @@ export class DataSourceSelectionRepository extends TypeOrmBaseRepository<DataSou
     patch: Partial<
       Pick<
         DataSourceSelection,
-        "discovered_schema" | "selected_tables" | "sensitive_fields" | "config_version" | "last_discovered_at"
+        "discovered_schema" | "selected_tables" | "sensitive_fields" | "config_version" | "last_discovered_at" | "schema_hash"
       >
     >,
   ): Promise<DataSourceSelection> {

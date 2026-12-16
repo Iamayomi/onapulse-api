@@ -18,6 +18,15 @@ import { ConnectorHeartbeatUseCase } from "./use-cases/connector-heartbeat.useca
 import { GetConnectorWorkUseCase } from "./use-cases/get-connector-work.usecase";
 import { IngestConnectorBatchUseCase } from "./use-cases/ingest-connector-batch.usecase";
 import { ReportConnectorDiscoveryUseCase } from "./use-cases/report-connector-discovery.usecase";
+import { ListSyncDeadLettersUseCase } from "./use-cases/list-sync-dead-letters.usecase";
+import { ResolveSyncDeadLetterUseCase } from "./use-cases/resolve-sync-dead-letter.usecase";
+import { ResetDataSourceSyncUseCase } from "./use-cases/reset-data-source-sync.usecase";
+import { ReplaySyncDeadLettersUseCase } from "./use-cases/replay-sync-dead-letters.usecase";
+import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.usecase";
+import { RunClickHouseBackfillQueueUseCase } from "./use-cases/run-clickhouse-backfill-queue.usecase";
+import { ClickHouseModule } from "@/infrastructure/clickhouse/clickhouse.module";
+import { BullModule } from "@nestjs/bullmq";
+import { QueueName } from "@/infrastructure/queue/queue.constants";
 
 const useCases = [
   RegisterDataSourceUseCase,
@@ -37,11 +46,22 @@ const useCases = [
   GetConnectorWorkUseCase,
   IngestConnectorBatchUseCase,
   ReportConnectorDiscoveryUseCase,
+  ListSyncDeadLettersUseCase,
+  ResolveSyncDeadLetterUseCase,
+  ResetDataSourceSyncUseCase,
+  ReplaySyncDeadLettersUseCase,
+  BackfillClickHouseUseCase,
 ];
 
 @Module({
-  imports: [InfrastructureModule, AuditModule],
-  providers: useCases,
+  imports: [
+    InfrastructureModule,
+    AuditModule,
+    ClickHouseModule,
+    BullModule.registerQueue({ name: QueueName.ClickHouseBackfill }),
+  ],
+  providers: [...useCases, RunClickHouseBackfillQueueUseCase],
   exports: useCases,
 })
+
 export class DataSourceModule {}

@@ -22,6 +22,7 @@ export class ListMyOrganizationsUseCase {
   async execute(
     input: ListMyOrganizationsInput,
   ): Promise<IApiResponse<ListMyOrganizationsData>> {
+    this.logger.entry('Executing ListMyOrganizationsUseCase', { userId: input.userId });
     try {
       const rows = await this.organizationRepo.findForUser(input.userId);
 

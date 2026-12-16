@@ -18,6 +18,9 @@ export type DataSourcePatch = Partial<
     | "connector_id"
     | "last_tested_at"
     | "last_connected_at"
+    | "last_sync_at"
+    | "clickhouse_events_cursor"
+    | "clickhouse_state_cursor"
     | "safe_error_code"
   >
 >;
@@ -49,6 +52,14 @@ export class DataSourceRepository extends TypeOrmBaseRepository<DataSource> {
   async existsActiveName(organizationId: string, name: string): Promise<boolean> {
     const count = await this.repo.count({ where: { organization_id: organizationId, name } });
     return count > 0;
+  }
+
+  async listActive(limit = 200): Promise<DataSource[]> {
+    return this.repo.createQueryBuilder('ds')
+      .where('ds.status IN (:...statuses)', { statuses: ['pending', 'testing', 'connected', 'degraded'] })
+      .orderBy('ds.updated_at', 'DESC')
+      .take(limit)
+      .getMany();
   }
 
   async markStatus(

@@ -1,10 +1,10 @@
 import { Module } from "@nestjs/common";
 import { InfrastructureModule } from "@/infrastructure/infrastructure.module";
-import { RecordAuditEventService } from "./record-audit-event.service";
+import { RecordAuditEventUseCase } from "./use-cases/record-audit-event.usecase";
 
 @Module({
   imports: [InfrastructureModule],
-  providers: [RecordAuditEventService],
-  exports: [RecordAuditEventService],
+  providers: [RecordAuditEventUseCase],
+  exports: [RecordAuditEventUseCase],
 })
 export class AuditModule {}

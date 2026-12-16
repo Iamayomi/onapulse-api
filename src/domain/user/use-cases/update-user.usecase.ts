@@ -19,6 +19,7 @@ export class UpdateUserUseCase {
   async execute(
     data: UpdateUserAdminDto,
   ): Promise<IApiResponse<{ user: UserData }>> {
+    this.logger.entry('Executing UpdateUserUseCase', { userId: data.id });
     try {
       const user = await this.userRepo.findByIdDomain(data.id ?? "");
       if (!user) {

@@ -186,6 +186,13 @@ export class StructuredLogger {
   }
 
   /**
+   * Log a use-case/operation entry point at INFO level.
+   */
+  entry(message: string, data?: Record<string, any>): void {
+    this.info(message, data);
+  }
+
+  /**
    * Log at NOTICE level (important info)
    */
   notice(message: string, data?: Record<string, any>): void {

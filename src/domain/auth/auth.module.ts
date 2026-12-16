@@ -5,7 +5,7 @@ import { AuditModule } from "@/domain/audit/audit.module";
 import { ResendModule } from "@/infrastructure/resend/resend.module";
 import { PasswordUtils } from "@/common/utils/password.utils";
 import { OtpUtil } from "@/common/utils/otp.util";
-import { AuthSecurityService } from "./services/auth-security.service";
+import { EvaluateLoginSecurityUseCase } from "./use-cases/evaluate-login-security.usecase";
 import { LoginUseCase } from "./use-cases/login.usecase";
 import { RegisterUseCase } from "./use-cases/register.usecase";
 import { RefreshTokenUseCase } from "./use-cases/refresh-token.usecase";
@@ -35,7 +35,7 @@ import { AuthPolicy } from "./policies/auth.policy";
     GitHubAuthUseCase,
     AppleAuthUseCase,
     ResendVerificationUseCase,
-    AuthSecurityService,
+    EvaluateLoginSecurityUseCase,
     PasswordUtils,
     OtpUtil,
     AuthPolicy,

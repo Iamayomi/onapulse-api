@@ -10,7 +10,7 @@ import { ResponseBuilder, createBadRequestError } from "@/common/responses";
 import { VerifyEmailDto } from "@/presentation/auth/dto";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { AuthMetadata, VerifyEmailData } from "../interface/auth.interface";
-import { AuthSecurityService } from "../services/auth-security.service";
+import { EvaluateLoginSecurityUseCase } from "./evaluate-login-security.usecase";
 
 /**
  * VerifyEmailUseCase
@@ -27,13 +27,14 @@ export class VerifyEmailUseCase {
     private readonly otpUtil: OtpUtil,
     private readonly jwtService: JwtGenerationService,
     private readonly sessionService: SessionService,
-    private readonly authSecurity: AuthSecurityService,
+    private readonly evaluateLoginSecurity: EvaluateLoginSecurityUseCase,
   ) {}
 
   async execute(
     payload: VerifyEmailDto,
     metadata?: AuthMetadata,
   ): Promise<IApiResponse<VerifyEmailData>> {
+    this.logger.entry('Executing VerifyEmailUseCase', { hasReference: !!payload.reference });
     try {
       const { reference, otp, email } = payload;
 
@@ -105,7 +106,7 @@ export class VerifyEmailUseCase {
       const deviceInfo = metadata?.device_info || "email-verification";
       const ipAddress = metadata?.ip_address || "unknown";
 
-      await this.authSecurity.evaluateLogin({
+      await this.evaluateLoginSecurity.execute({
         userId: user.id,
         email: user.email,
         ipAddress,

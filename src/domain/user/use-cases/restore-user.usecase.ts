@@ -16,6 +16,7 @@ export class RestoreUserUseCase {
   constructor(private readonly userRepo: UserRepository) {}
 
   async execute(data: { userId: string }): Promise<IApiResponse<GetUserData>> {
+    this.logger.entry('Executing RestoreUserUseCase', { userId: data?.userId });
     try {
       const user = await this.userRepo.findByIdDomainWithDeleted(data.userId);
       if (!user) {

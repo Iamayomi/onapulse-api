@@ -15,6 +15,7 @@ export class GetDataSourceUseCase {
     organizationId: string,
     dataSourceId: string,
   ): Promise<IApiResponse<{ source: DataSourceSafeView }>> {
+    this.logger.entry('Executing GetDataSourceUseCase', { organizationId, dataSourceId });
     try {
       const source = await this.dataSourceRepo.findByIdForOrg(
         dataSourceId,

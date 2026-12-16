@@ -12,7 +12,7 @@ import {
   Min,
   MinLength,
 } from "class-validator";
-import { DataSourceEngine } from "@/common";
+import { DataSourceEngine, DataSourceTlsMode, SensitiveFieldAction } from "@/common";
 
 export class OrgParamDto {
   @ApiProperty({ format: "uuid" })
@@ -57,10 +57,10 @@ export class RegisterDataSourceDto {
   @MaxLength(255)
   database_name?: string;
 
-  @ApiPropertyOptional({ enum: ["require", "disable"], default: "require" })
+  @ApiPropertyOptional({ enum: DataSourceTlsMode, default: DataSourceTlsMode.REQUIRE })
   @IsOptional()
-  @IsString()
-  tls_mode?: "require" | "disable";
+  @IsEnum(DataSourceTlsMode)
+  tls_mode?: DataSourceTlsMode;
 
   @ApiPropertyOptional({
     description:
@@ -122,10 +122,9 @@ export class SensitiveFieldRuleDto {
   @IsNotEmpty()
   field!: string;
 
-  @ApiProperty({ enum: ["exclude", "mask"] })
-  @IsString()
-  @IsNotEmpty()
-  action!: "exclude" | "mask";
+  @ApiProperty({ enum: SensitiveFieldAction })
+  @IsEnum(SensitiveFieldAction)
+  action!: SensitiveFieldAction;
 }
 
 export class UpdateDataSourceSelectionDto {

@@ -16,7 +16,7 @@ import {
 import { GitHubAuthDto } from "@/presentation/auth/dto";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { AuthMetadata, GoogleAuthData } from "../interface/auth.interface";
-import { AuthSecurityService } from "../services/auth-security.service";
+import { EvaluateLoginSecurityUseCase } from "./evaluate-login-security.usecase";
 
 /**
  * GitHubAuthUseCase
@@ -37,13 +37,14 @@ export class GitHubAuthUseCase {
     private readonly jwtService: JwtGenerationService,
     private readonly sessionService: SessionService,
     private readonly githubOauthService: GitHubOauthService,
-    private readonly authSecurity: AuthSecurityService,
+    private readonly evaluateLoginSecurity: EvaluateLoginSecurityUseCase,
   ) {}
 
   async execute(
     data: GitHubAuthDto,
     payload?: AuthMetadata,
   ): Promise<IApiResponse<GoogleAuthData>> {
+    this.logger.entry('Executing GitHubAuthUseCase', { provider: 'github' });
     try {
       const profile = await this.githubOauthService.authenticate(data.code);
       if (!profile || !profile.email || !profile.sub) {
@@ -137,7 +138,7 @@ export class GitHubAuthUseCase {
       const device_info = payload?.device_info || "github-oauth";
       const ip_address = payload?.ip_address || "unknown";
 
-      const security = await this.authSecurity.evaluateLogin({
+      const security = await this.evaluateLoginSecurity.execute({
         userId: user.id,
         email: user.email,
         ipAddress: ip_address,

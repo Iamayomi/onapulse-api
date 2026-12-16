@@ -28,6 +28,7 @@ export class ForgotPasswordUseCase {
   async execute(
     dto: ForgotPasswordDto,
   ): Promise<IApiResponse<ForgotPasswordData>> {
+    this.logger.entry('Executing ForgotPasswordUseCase', { channel: 'email' });
     try {
       const { email } = dto;
       const user = await this.userRepo.findByEmail(email);

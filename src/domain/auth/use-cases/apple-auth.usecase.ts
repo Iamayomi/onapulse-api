@@ -16,7 +16,7 @@ import {
 import { AppleAuthDto } from "@/presentation/auth/dto";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { AuthMetadata, GoogleAuthData } from "../interface/auth.interface";
-import { AuthSecurityService } from "../services/auth-security.service";
+import { EvaluateLoginSecurityUseCase } from "./evaluate-login-security.usecase";
 
 /**
  * AppleAuthUseCase
@@ -38,13 +38,14 @@ export class AppleAuthUseCase {
     private readonly jwtService: JwtGenerationService,
     private readonly sessionService: SessionService,
     private readonly appleOauthService: AppleOauthService,
-    private readonly authSecurity: AuthSecurityService,
+    private readonly evaluateLoginSecurity: EvaluateLoginSecurityUseCase,
   ) {}
 
   async execute(
     data: AppleAuthDto,
     payload?: AuthMetadata,
   ): Promise<IApiResponse<GoogleAuthData>> {
+    this.logger.entry('Executing AppleAuthUseCase', { provider: 'apple' });
     try {
       const tokenPayload = await this.appleOauthService.verifyIdToken(
         data.id_token,
@@ -142,7 +143,7 @@ export class AppleAuthUseCase {
       const device_info = payload?.device_info || "apple-oauth";
       const ip_address = payload?.ip_address || "unknown";
 
-      const security = await this.authSecurity.evaluateLogin({
+      const security = await this.evaluateLoginSecurity.execute({
         userId: user.id,
         email: user.email,
         ipAddress: ip_address,

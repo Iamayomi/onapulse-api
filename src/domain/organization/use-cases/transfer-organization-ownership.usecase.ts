@@ -10,7 +10,7 @@ import {
   createNotFoundError,
   createPermissionDeniedError,
 } from "@/common/responses";
-import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { RecordAuditEventUseCase } from "@/domain/audit/use-cases/record-audit-event.usecase";
 import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
 import {
   TransferOrganizationOwnershipData,
@@ -34,13 +34,14 @@ export class TransferOrganizationOwnershipUseCase {
   constructor(
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly policy: OrganizationPolicy,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
     @Inject(DataSource) private readonly dataSource: DataSource,
   ) {}
 
   async execute(
     input: TransferOrganizationOwnershipInput,
   ): Promise<IApiResponse<TransferOrganizationOwnershipData>> {
+    this.logger.entry('Executing TransferOrganizationOwnershipUseCase', { organizationId: input.organizationId, actorUserId: input.actorUserId, newOwnerUserId: input.newOwnerUserId });
     try {
       const actor = await this.membershipRepo.findActiveMembershipDomain(
         input.organizationId,
@@ -99,7 +100,7 @@ export class TransferOrganizationOwnershipUseCase {
         );
       }
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
         action: "organization.ownership_transferred",

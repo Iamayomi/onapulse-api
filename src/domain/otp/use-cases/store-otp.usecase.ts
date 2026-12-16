@@ -21,6 +21,7 @@ export class StoreOtpUseCase {
   ) {}
 
   async execute(data: StoreOtpInput): Promise<IApiResponse<StoreOtpData>> {
+    this.logger.entry('Executing StoreOtpUseCase', { type: data.type, userId: data.userId });
     try {
       const { userId, email, type } = data;
 

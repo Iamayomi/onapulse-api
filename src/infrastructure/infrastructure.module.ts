@@ -7,6 +7,7 @@ import { GitHubModule } from "@/infrastructure/github/github.module";
 import { GoogleModule } from "@/infrastructure/google/google.module";
 import { AppleModule } from "@/infrastructure/apple/apple.module";
 import { ResendModule } from "@/infrastructure/resend/resend.module";
+import { QueueModule } from "@/infrastructure/queue/queue.module";
 
 /**
  * Infrastructure Module
@@ -22,6 +23,7 @@ import { ResendModule } from "@/infrastructure/resend/resend.module";
     GitHubModule,
     AppleModule,
     ResendModule,
+    QueueModule,
   ],
   exports: [
     DatabaseModule,
@@ -32,6 +34,7 @@ import { ResendModule } from "@/infrastructure/resend/resend.module";
     GitHubModule,
     AppleModule,
     ResendModule,
+    QueueModule,
   ],
 })
 export class InfrastructureModule {}

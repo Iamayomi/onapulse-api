@@ -1,11 +1,26 @@
 import { Injectable } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { Client } from 'pg';
-import { DataSourceEngine, DataSourceErrorCode } from '@/common';
+import * as mysql from 'mysql2/promise';
+import * as mssql from 'mssql';
+import {
+  AuditAction,
+  AuditResourceType,
+  DataSourceEngine,
+  DataSourceErrorCode,
+  DataSourceStatus,
+  DataSourceTlsMode,
+} from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
 import { StructuredLogger } from '@/common/logging/structured-logger';
-import { ResponseBuilder, createNotFoundError } from '@/common/responses';
+import {
+  ResponseBuilder,
+  createInvalidError,
+  createNotFoundError,
+  createServiceUnavailableError,
+} from '@/common/responses';
 import { decryptSecret } from '@/common/utils/secret-crypto.util';
-import { RecordAuditEventService } from '@/domain/audit/record-audit-event.service';
+import { RecordAuditEventUseCase } from '@/domain/audit/use-cases/record-audit-event.usecase';
 import { DataSourceRepository } from '@/infrastructure/database/data-source/data-source.repository';
 import { SourceCredentialRepository } from '@/infrastructure/database/source-credential/source-credential.repository';
 import { DataSourceSelectionRepository } from '@/infrastructure/database/data-source-selection/data-source-selection.repository';
@@ -31,7 +46,7 @@ export class DiscoverDataSourceSchemaUseCase {
     private readonly dataSourceRepo: DataSourceRepository,
     private readonly credentialRepo: SourceCredentialRepository,
     private readonly selectionRepo: DataSourceSelectionRepository,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
   ) {}
 
   async execute(input: {
@@ -42,6 +57,7 @@ export class DiscoverDataSourceSchemaUseCase {
   }): Promise<
     IApiResponse<{ tables: DiscoveredTable[]; lastDiscoveredAt: Date }>
   > {
+    this.logger.entry('Executing DiscoverDataSourceSchemaUseCase', { organizationId: input?.organizationId, dataSourceId: input?.dataSourceId, actorUserId: input?.actorUserId, requestId: input?.requestId });
     const source = await this.dataSourceRepo.findByIdForOrg(
       input.dataSourceId,
       input.organizationId,
@@ -50,22 +66,21 @@ export class DiscoverDataSourceSchemaUseCase {
       return ResponseBuilder.error(createNotFoundError('Data source', 'id'));
 
     if (source.engine === DataSourceEngine.MONGODB) {
-      return ResponseBuilder.error({
-        code: 'DISCOVERY_NOT_AVAILABLE',
-        type: 'INVALID_OPERATION',
-        message:
-          'MongoDB schema discovery is handled by the connector agent. Use the connector discovery flow.',
-        timestamp: new Date(),
-      } as any);
+      return ResponseBuilder.error(
+        createInvalidError(
+          'engine',
+          'MongoDB schema discovery is handled by the connector agent.',
+        ),
+      );
     }
 
     if (!source.credential_secret_ref) {
-      return ResponseBuilder.error({
-        code: DataSourceErrorCode.INVALID_CONFIGURATION,
-        type: 'INVALID_OPERATION',
-        message: 'No credential configured for this data source.',
-        timestamp: new Date(),
-      } as any);
+      return ResponseBuilder.error(
+        createInvalidError(
+          'credential',
+          'No credential configured for this data source.',
+        ),
+      );
     }
 
     const credential = await this.credentialRepo.findActiveById(
@@ -73,63 +88,94 @@ export class DiscoverDataSourceSchemaUseCase {
       input.organizationId,
     );
     if (!credential || credential.revoked_at) {
-      return ResponseBuilder.error({
-        code: DataSourceErrorCode.INVALID_CREDENTIALS,
-        type: 'INVALID_OPERATION',
-        message: 'Source credential is missing or revoked.',
-        timestamp: new Date(),
-      } as any);
+      return ResponseBuilder.error(
+        createInvalidError(
+          'credential',
+          'Source credential is missing or revoked.',
+        ),
+      );
     }
 
     let connectionString: string;
     try {
       connectionString = decryptSecret(credential.encrypted_value);
     } catch (err) {
-      this.logger.error(
-        'Failed to decrypt source credential for discovery',
-        err,
-      );
-      return ResponseBuilder.internalError(
-        'Source credential could not be read.',
+      this.logger.error('Failed to decrypt source credential', err);
+      return ResponseBuilder.error(
+        createInvalidError('credential', 'Source credential is unavailable.'),
       );
     }
 
-    let tables: DiscoveredTable[];
+    const tlsMode = (source.tls_mode || 'require') as string;
+    let tables: DiscoveredTable[] = [];
     try {
-      if (source.engine === DataSourceEngine.MYSQL) {
-        tables = await this.discoverMysql(connectionString, source.tls_mode);
+      if (source.engine === DataSourceEngine.POSTGRESQL) {
+        tables = await this.discoverPostgres(connectionString, tlsMode);
+      } else if (source.engine === DataSourceEngine.MYSQL) {
+        tables = await this.discoverMysql(connectionString, tlsMode);
       } else if (source.engine === DataSourceEngine.MSSQL) {
-        tables = await this.discoverMssql(connectionString, source.tls_mode);
+        tables = await this.discoverMssql(connectionString, tlsMode);
       } else {
-        tables = await this.discoverPostgres(connectionString, source.tls_mode);
+        return ResponseBuilder.error(
+          createInvalidError(
+            'engine',
+            'Unsupported data source engine for discovery',
+          ),
+        );
       }
     } catch (err) {
-      this.logger.warn('Postgres schema discovery failed', {
+      this.logger.error('Schema discovery failed', err, {
         dataSourceId: source.id,
-        error: err instanceof Error ? err.message : String(err),
+        engine: source.engine,
       });
-      return ResponseBuilder.error({
-        code: DataSourceErrorCode.SOURCE_UNREACHABLE,
-        type: 'SERVICE_UNAVAILABLE',
-        message:
-          'Could not discover source schema. Check connection and permissions.',
-        timestamp: new Date(),
-      } as any);
+      return ResponseBuilder.error(
+        createServiceUnavailableError(
+          'Could not discover source schema. Verify connectivity and permissions.',
+        ),
+      );
     }
 
     const lastDiscoveredAt = new Date();
+    const schemaHash = createHash('sha256')
+      .update(JSON.stringify(tables))
+      .digest('hex');
+    const existing = await this.selectionRepo.findForSource(
+      input.organizationId,
+      source.id,
+    );
+    const previousHash = existing?.schema_hash ?? null;
+    const hasSelection =
+      Array.isArray(existing?.selected_tables) &&
+      (existing!.selected_tables as any[]).length > 0;
+    const driftDetected = !!(
+      previousHash &&
+      previousHash !== schemaHash &&
+      hasSelection
+    );
     await this.selectionRepo.upsertForSource(input.organizationId, source.id, {
       discovered_schema: tables as unknown[],
       last_discovered_at: lastDiscoveredAt,
+      schema_hash: schemaHash,
     });
+    if (driftDetected) {
+      await this.dataSourceRepo.markStatus(source.id, input.organizationId, {
+        status: DataSourceStatus.DEGRADED,
+        safe_error_code: DataSourceErrorCode.SCHEMA_DRIFT_DETECTED,
+      } as any);
+    }
 
-    await this.audit.record({
+    await this.recordAuditEvent.execute({
       organization_id: input.organizationId,
       actor_user_id: input.actorUserId,
-      action: 'data_source.schema_discovered',
-      resource_type: 'data_source',
+      action: AuditAction.DATA_SOURCE_SCHEMA_DISCOVERED,
+      resource_type: AuditResourceType.DATA_SOURCE,
       resource_id: source.id,
-      metadata: { engine: source.engine, tableCount: tables.length },
+      metadata: {
+        engine: source.engine,
+        tableCount: tables.length,
+        schemaHash,
+        driftDetected,
+      },
       request_id: input.requestId,
     });
 
@@ -143,97 +189,72 @@ export class DiscoverDataSourceSchemaUseCase {
     connectionString: string,
     tlsMode: string,
   ): Promise<DiscoveredTable[]> {
-    const ssl = tlsMode === 'disable' ? false : { rejectUnauthorized: true };
+    const ssl =
+      tlsMode === DataSourceTlsMode.DISABLE
+        ? false
+        : { rejectUnauthorized: true };
     const client = new Client({
       connectionString,
       ssl,
       connectionTimeoutMillis: 8000,
-      statement_timeout: 10000,
+      statement_timeout: 8000,
     });
+    await client.connect();
     try {
-      await client.connect();
       const res = await client.query<{
         table_schema: string;
         table_name: string;
         column_name: string;
         data_type: string;
-        is_nullable: string;
+        is_nullable: 'YES' | 'NO';
       }>(`
-        SELECT c.table_schema, c.table_name, c.column_name, c.data_type, c.is_nullable
-        FROM information_schema.columns c
-        JOIN information_schema.tables t
-          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-        WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
-          AND t.table_type = 'BASE TABLE'
-        ORDER BY c.table_schema, c.table_name, c.ordinal_position
+        SELECT table_schema, table_name, column_name, data_type, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY table_schema, table_name, ordinal_position
         LIMIT 5000
       `);
-
-      const map = new Map<string, DiscoveredTable>();
-      for (const row of res.rows) {
-        const key = `${row.table_schema}.${row.table_name}`;
-        let table = map.get(key);
-        if (!table) {
-          table = {
-            schema: row.table_schema,
-            name: row.table_name,
-            columns: [],
-          };
-          map.set(key, table);
-        }
-        table.columns.push({
-          name: row.column_name,
-          dataType: row.data_type,
-          isNullable: row.is_nullable === 'YES',
-        });
-      }
-      return Array.from(map.values());
+      return this.shapeRows(res.rows);
     } finally {
       await client.end().catch(() => undefined);
     }
   }
 
-  private async discoverMysql(connectionString: string, tlsMode: string): Promise<DiscoveredTable[]> {
-    let mysql: any;
+  private async discoverMysql(
+    connectionString: string,
+    tlsMode: string,
+  ): Promise<DiscoveredTable[]> {
+    const ssl =
+      tlsMode === DataSourceTlsMode.DISABLE
+        ? undefined
+        : { rejectUnauthorized: true, minVersion: 'TLSv1.2' };
+    const conn = await mysql.createConnection({
+      uri: connectionString,
+      ssl,
+      connectTimeout: 8000,
+    } as any);
     try {
-      // @ts-ignore - optional dependency
-      mysql = await import("mysql2/promise");
-    } catch {
-      throw new Error("mysql2 driver not installed");
-    }
-    const ssl = tlsMode === "disable" ? undefined : { rejectUnauthorized: true, minVersion: "TLSv1.2" };
-    const conn = await mysql.createConnection({ uri: connectionString, ssl, connectTimeout: 8000 } as any);
-    try {
-      const [rows] = await conn.query(`
+      const [rows] = await conn.query(
+        `
         SELECT TABLE_SCHEMA as table_schema, TABLE_NAME as table_name, COLUMN_NAME as column_name,
                DATA_TYPE as data_type, IS_NULLABLE as is_nullable
         FROM information_schema.columns
         WHERE TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys')
         ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
         LIMIT 5000
-      `);
-      const map = new Map<string, DiscoveredTable>();
-      for (const row of rows as any[]) {
-        const key = `${row.table_schema}.${row.table_name}`;
-        let table = map.get(key);
-        if (!table) { table = { schema: row.table_schema, name: row.table_name, columns: [] }; map.set(key, table); }
-        table.columns.push({ name: row.column_name, dataType: row.data_type, isNullable: row.is_nullable === "YES" });
-      }
-      return Array.from(map.values());
+      `,
+      );
+      return this.shapeRows(rows as any[]);
     } finally {
       await conn.end().catch(() => undefined);
     }
   }
 
-  private async discoverMssql(connectionString: string, _tlsMode: string): Promise<DiscoveredTable[]> {
-    let mssql: any;
-    try {
-      // @ts-ignore - optional dependency
-      mssql = await import("mssql");
-    } catch {
-      throw new Error("mssql driver not installed");
-    }
-    const pool = await mssql.connect(connectionString);
+  private async discoverMssql(
+    connectionString: string,
+    _tlsMode: string,
+  ): Promise<DiscoveredTable[]> {
+    const pool = await mssql.connect(connectionString as any);
     try {
       const res = await pool.request().query(`
         SELECT TOP 5000 TABLE_SCHEMA as table_schema, TABLE_NAME as table_name, COLUMN_NAME as column_name,
@@ -242,16 +263,26 @@ export class DiscoverDataSourceSchemaUseCase {
         WHERE TABLE_SCHEMA NOT IN ('sys','INFORMATION_SCHEMA')
         ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
       `);
-      const map = new Map<string, DiscoveredTable>();
-      for (const row of res.recordset as any[]) {
-        const key = `${row.table_schema}.${row.table_name}`;
-        let table = map.get(key);
-        if (!table) { table = { schema: row.table_schema, name: row.table_name, columns: [] }; map.set(key, table); }
-        table.columns.push({ name: row.column_name, dataType: row.data_type, isNullable: row.is_nullable === "YES" });
-      }
-      return Array.from(map.values());
+      return this.shapeRows((res.recordset as any[]) ?? []);
     } finally {
       await pool.close().catch(() => undefined);
     }
+  }
+
+  private shapeRows(rows: any[]): DiscoveredTable[] {
+    const byTable = new Map<string, DiscoveredTable>();
+    for (const r of rows) {
+      const schema = String(r.table_schema);
+      const name = String(r.table_name);
+      const key = `${schema}.${name}`;
+      if (!byTable.has(key))
+        byTable.set(key, { schema, name, columns: [] as DiscoveredColumn[] });
+      byTable.get(key)!.columns.push({
+        name: String(r.column_name),
+        dataType: String(r.data_type),
+        isNullable: String(r.is_nullable).toUpperCase() === 'YES',
+      });
+    }
+    return Array.from(byTable.values());
   }
 }

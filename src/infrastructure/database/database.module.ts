@@ -20,6 +20,7 @@ import { SyncCheckpoint } from './sync-checkpoint/sync-checkpoint.entity';
 import { SyncRun } from './sync-run/sync-run.entity';
 import { IngestedEvent } from './ingested-event/ingested-event.entity';
 import { CurrentStateRecord } from './current-state/current-state-record.entity';
+import { SyncDeadLetter } from './sync-dead-letter/sync-dead-letter.entity';
 import { UserRepository } from './user/user.repository';
 import { UserIdentityRepository } from './user-identity/user-identity.repository';
 import { OrganizationRepository } from './organization/organization.repository';
@@ -34,6 +35,7 @@ import { SyncCheckpointRepository } from './sync-checkpoint/sync-checkpoint.repo
 import { SyncRunRepository } from './sync-run/sync-run.repository';
 import { IngestedEventRepository } from './ingested-event/ingested-event.repository';
 import { CurrentStateRecordRepository } from './current-state/current-state-record.repository';
+import { SyncDeadLetterRepository } from './sync-dead-letter/sync-dead-letter.repository';
 
 export class DatabaseConnectionLogger implements OnModuleInit {
   private readonly logger = new StructuredLogger('DatabaseModule');
@@ -70,6 +72,7 @@ const entities = [
   SyncRun,
   IngestedEvent,
   CurrentStateRecord,
+  SyncDeadLetter,
 ];
 
 @Global()
@@ -99,6 +102,7 @@ const entities = [
     SyncRunRepository,
     IngestedEventRepository,
     CurrentStateRecordRepository,
+    SyncDeadLetterRepository,
   ],
   exports: [
     TypeOrmModule,
@@ -117,6 +121,7 @@ const entities = [
     SyncRunRepository,
     IngestedEventRepository,
     CurrentStateRecordRepository,
+    SyncDeadLetterRepository,
   ],
 })
 export class DatabaseModule {}

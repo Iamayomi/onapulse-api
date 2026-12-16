@@ -3,7 +3,8 @@ import { DataSourceStatus } from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
 import { StructuredLogger } from '@/common/logging/structured-logger';
 import { ResponseBuilder, createNotFoundError } from '@/common/responses';
-import { RecordAuditEventService } from '@/domain/audit/record-audit-event.service';
+import { AuditAction, AuditResourceType } from '@/common';
+import { RecordAuditEventUseCase } from '@/domain/audit/use-cases/record-audit-event.usecase';
 import { DataSourceRepository } from '@/infrastructure/database/data-source/data-source.repository';
 import { ConnectorInstanceRepository } from '@/infrastructure/database/connector-instance/connector-instance.repository';
 
@@ -13,7 +14,7 @@ export class DeleteDataSourceUseCase {
   constructor(
     private readonly dataSourceRepo: DataSourceRepository,
     private readonly connectorRepo: ConnectorInstanceRepository,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
   ) {}
 
   async execute(input: {
@@ -22,6 +23,7 @@ export class DeleteDataSourceUseCase {
     actorUserId: string;
     requestId?: string;
   }): Promise<IApiResponse<{ deleted: boolean }>> {
+    this.logger.entry('Executing DeleteDataSourceUseCase', { organizationId: input?.organizationId, dataSourceId: input?.dataSourceId, actorUserId: input?.actorUserId, requestId: input?.requestId });
     try {
       const existing = await this.dataSourceRepo.findByIdForOrg(
         input.dataSourceId,
@@ -44,11 +46,11 @@ export class DeleteDataSourceUseCase {
       }
       await this.dataSourceRepo.softDeleteById(existing.id);
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
-        action: 'data_source.deleted',
-        resource_type: 'data_source',
+        action: AuditAction.DATA_SOURCE_DELETED,
+        resource_type: AuditResourceType.DATA_SOURCE,
         resource_id: existing.id,
         request_id: input.requestId,
         metadata: { name: existing.name },

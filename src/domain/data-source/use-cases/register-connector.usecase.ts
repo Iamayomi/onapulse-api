@@ -1,10 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { createHash, randomBytes } from 'crypto';
-import { ConnectorStatus } from '@/common';
+import { AuditAction, AuditResourceType, ConnectorStatus } from '@/common';
 import { IApiResponse } from '@/common/interface/response.interface';
 import { StructuredLogger } from '@/common/logging/structured-logger';
 import { ResponseBuilder, createNotFoundError } from '@/common/responses';
-import { RecordAuditEventService } from '@/domain/audit/record-audit-event.service';
+import { RecordAuditEventUseCase } from '@/domain/audit/use-cases/record-audit-event.usecase';
 import { DataSourceRepository } from '@/infrastructure/database/data-source/data-source.repository';
 import { ConnectorInstanceRepository } from '@/infrastructure/database/connector-instance/connector-instance.repository';
 import { ConnectorRegistrationResult } from '../interface/data-source.interface';
@@ -15,7 +15,7 @@ export class RegisterConnectorUseCase {
   constructor(
     private readonly dataSourceRepo: DataSourceRepository,
     private readonly connectorRepo: ConnectorInstanceRepository,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
   ) {}
 
   async execute(input: {
@@ -24,6 +24,7 @@ export class RegisterConnectorUseCase {
     actorUserId: string;
     requestId?: string;
   }): Promise<IApiResponse<ConnectorRegistrationResult>> {
+    this.logger.entry('Executing RegisterConnectorUseCase', { organizationId: input?.organizationId, dataSourceId: input?.dataSourceId, actorUserId: input?.actorUserId, requestId: input?.requestId });
     try {
       const source = await this.dataSourceRepo.findByIdForOrg(
         input.dataSourceId,
@@ -50,11 +51,11 @@ export class RegisterConnectorUseCase {
         connector_id: connector.id,
       });
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
-        action: 'connector.registered',
-        resource_type: 'connector_instance',
+        action: AuditAction.CONNECTOR_REGISTERED,
+        resource_type: AuditResourceType.CONNECTOR,
         resource_id: connector.id,
         metadata: { dataSourceId: source.id },
         request_id: input.requestId,

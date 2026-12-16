@@ -34,6 +34,7 @@ export class GetOrganizationUseCase {
   async execute(
     input: GetOrganizationInput,
   ): Promise<IApiResponse<GetOrganizationData>> {
+    this.logger.entry('Executing GetOrganizationUseCase', { organizationId: input.organizationId, userId: input.userId });
     try {
       const membership = await this.membershipRepo.findActiveMembershipDomain(
         input.organizationId,

@@ -31,6 +31,10 @@
 $ pnpm install
 ```
 
+## Configure environment
+
+Copy `.env.example` to `.env` and set required values (`DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`, etc.).
+
 ## Compile and run the project
 
 ```bash
@@ -43,6 +47,44 @@ $ pnpm run start:dev
 # production mode
 $ pnpm run start:prod
 ```
+
+## Connector runtime (outbound agent)
+
+The connector is a standalone process that runs near the customer database and syncs selected data to the control plane.
+
+Required env vars:
+- `CONTROL_PLANE_URL` (API base URL, e.g. `http://127.0.0.1:3000/api/v1`)
+- `CONNECTOR_ID` (from `POST /organizations/:orgId/data-sources/:dataSourceId/connectors`)
+- `CONNECTOR_CREDENTIAL` (one-time secret returned by register-connector; stored only as a hash server-side)
+- `SOURCE_CREDENTIAL` (local source DB connection string/URI; never sent to control plane)
+
+Optional:
+- `CONNECTOR_POLL_MS` (default `10000`)
+- `CONNECTOR_ENABLED` (`false` disables the loop)
+
+Run:
+
+```bash
+# dev (uses .env)
+$ pnpm run connector:agent
+
+# prod (after build)
+$ pnpm run build
+$ pnpm run start:connector
+```
+
+Docker (optional profile, after setting connector env vars in `.env`):
+
+```bash
+$ docker compose --profile connector up -d connector
+```
+
+Engine drivers (optional, install only for engines you use):
+- MongoDB: `pnpm add mongodb`
+- MySQL: `pnpm add mysql2`
+- MSSQL: `pnpm add mssql`
+- ClickHouse sink (control plane): `pnpm add @clickhouse/client`
+
 
 ## Run tests
 

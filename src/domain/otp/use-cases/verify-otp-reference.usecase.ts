@@ -32,6 +32,7 @@ export class VerifyOtpReferenceUseCase {
   async execute(
     data: VerifyOtpReferenceInput,
   ): Promise<IApiResponse<VerifyOtpReferenceData>> {
+    this.logger.entry('Executing VerifyOtpReferenceUseCase', { hasReference: !!data.reference });
     try {
       const { reference, code } = data;
 

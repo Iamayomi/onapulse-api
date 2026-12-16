@@ -36,6 +36,7 @@ export class SendOtpToEmailUseCase {
   async execute(
     data: SendOtpToEmailInput,
   ): Promise<IApiResponse<SendOtpToEmailData>> {
+    this.logger.entry('Executing SendOtpToEmailUseCase', { type: data.type, userId: data.userId });
     try {
       const { userId, email, type } = data;
 

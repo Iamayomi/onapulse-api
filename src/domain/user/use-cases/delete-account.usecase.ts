@@ -14,6 +14,7 @@ export class DeleteAccountUseCase {
     userId: string;
     permanent?: boolean;
   }): Promise<IApiResponse<null>> {
+    this.logger.entry('Executing DeleteAccountUseCase', { userId: data?.userId, permanent: data?.permanent });
     try {
       const user = await this.userRepo.findByIdDomainWithDeleted(data.userId);
       if (!user) {

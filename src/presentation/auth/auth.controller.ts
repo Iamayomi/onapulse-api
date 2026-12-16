@@ -13,6 +13,10 @@ import {
   ApiBearerAuth,
   ApiResponse,
   ApiBody,
+  ApiBadRequestResponse,
+  ApiUnauthorizedResponse,
+  ApiForbiddenResponse,
+  ApiInternalServerErrorResponse,
 } from "@nestjs/swagger";
 import { LoginUseCase } from "@/domain/auth/use-cases/login.usecase";
 import { RegisterUseCase } from "@/domain/auth/use-cases/register.usecase";
@@ -71,42 +75,58 @@ export class AuthController {
   @ApiOperation({
     summary: "Login with email and password",
     description: `
-    **User Login Flow**
+**User Login Flow**
 
-    Authenticates user with email and password, returns JWT tokens.
+Authenticates a user with email/password and returns Onapulse session tokens.
 
-    **Process:**
-    1. Validates email format and password presence
-    2. Looks up user by email
-    3. Verifies password hash
-    4. Checks account status (active, pending verification, suspended)
-    5. Generates access + refresh tokens
-    6. Creates session with device tracking
-    7. Returns user data and tokens
+**Process:**
+1. Validates request payload (email format, required password)
+2. Looks up the user by normalized email
+3. Verifies the password hash
+4. Checks account status and sign-in eligibility
+5. Issues access + refresh tokens
+6. Creates a session (device/IP metadata captured when available)
+7. Returns the user profile and token pair
 
-    **Token Usage:**
-    - \`access_token\`: Include in \`Authorization: Bearer <token>\` header
-    - \`refresh_token\`: Use to obtain new access token when expired
+**Request Notes:**
+- \`device_id\` / \`device_name\` are optional client metadata for device/security context
+- Do not send biometric data; only a stable client-generated device identifier
 
-    **Account Status Handling:**
-    - \`pending_verification\`: Login allowed, but email verification required
-    - \`active\`: Full access
-    - \`suspended\`: Login blocked
-    - \`inactive\`: Login blocked
+**Token Usage:**
+- \`access_token\`: send in \`Authorization: Bearer <token>\` for protected endpoints
+- \`refresh_token\`: call \`POST /auth/refresh\` when the access token expires
 
-    **Security:**
-    - Failed login attempts are logged
-    - Session tracks device info and IP address
-    - Tokens are blacklisted on logout
+**Account Status Handling:**
+- \`active\`: login succeeds
+- \`pending_verification\`: login may succeed but verification is still required by product flow
+- \`suspended\` / \`inactive\`: login is blocked
 
-    **Error Handling:**
-    - \`400\`: Validation errors
-    - \`401\`: Invalid credentials
-    - \`403\`: Account suspended or locked
-    - \`500\`: Internal server error
+**Security:**
+- Failed auth attempts are handled without leaking sensitive details
+- Sessions can be invalidated on logout
+- Token values should never be logged
+
+**Error Handling:**
+- \`400\`: Validation error (invalid payload)
+- \`401\`: Invalid credentials
+- \`403\`: Account not allowed to sign in (suspended/locked/inactive)
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: LoginDto })
+  @ApiBody({
+    type: LoginDto,
+    examples: {
+      basic: {
+        summary: "Email/password login",
+        value: {
+          email: "user@example.com",
+          password: "Password123!",
+          device_id: "d7a2f6d0-6f2a-4d8d-9a2b-0d6f8b2c1a11",
+          device_name: "Chrome on macOS",
+        },
+      },
+    },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
     description: "Login successful",
@@ -117,28 +137,29 @@ export class AuthController {
         message: "Login successful",
         data: {
           user: {
-            id: "uuid",
+            id: "550e8400-e29b-41d4-a716-446655440000",
             email: "user@example.com",
-            roles: ["user"],
-            status: UserStatus.ACTIVE,
+            name: "John Doe",
+            status: "active",
             email_verified: true,
-            phone_verified: false,
+            created_at: "2024-01-01T00:00:00.000Z",
+            updated_at: "2024-01-01T00:00:00.000Z",
           },
           tokens: {
-            access_token: "eyJ...",
-            refresh_token: "eyJ...",
-            expires_in: 86400,
+            access_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+            refresh_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+            expires_in: 900,
             token_type: "Bearer",
           },
-          session_id: "sess_...",
         },
+        timestamp: "2024-01-01T00:00:00.000Z",
       },
     },
   })
-  @ApiResponse({
-    status: HttpStatus.UNAUTHORIZED,
-    description: "Invalid email or password",
-  })
+  @ApiBadRequestResponse({ description: "Validation error (missing/invalid fields)" })
+  @ApiUnauthorizedResponse({ description: "Invalid email or password" })
+  @ApiForbiddenResponse({ description: "Account is suspended, inactive, or locked" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async login(@Body() dto: LoginDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
     const ua = req.headers["user-agent"];
     return this.loginUseCase.execute(dto, {
@@ -157,21 +178,82 @@ export class AuthController {
   @Post("register")
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
-    summary: "Register a new user",
+    summary: "Register a new user account",
     description: `
-    **Email/password registration**
+**User Registration Flow**
 
-    Creates a local account (status = pending_verification) and sends a 6-letter
-    email verification code.
+Creates a new local (email/password) account and starts email verification.
 
-    - If the email is new: creates the user and returns an OTP reference.
-    - If the email exists but is not verified: re-sends a verification code.
-    - If the email is already verified: returns a conflict.
+**Process:**
+1. Validates registration payload (email format, password rules)
+2. Normalizes email and checks for existing accounts
+3. Hashes the password securely
+4. Creates the user in the pending/unverified state (per auth flow)
+5. Generates and sends an email verification OTP
+6. Returns the created user view and session tokens (per configured flow)
+
+**What Happens Next:**
+1. User receives a verification OTP by email
+2. Frontend calls \`POST /auth/verify-email\`
+3. Account becomes verified/active and onboarding can continue
+
+**Validation Rules:**
+- \`email\`: must be a valid email address
+- \`password\`: 8-128 characters
+
+**Security:**
+- Passwords are never stored in plain text
+- Verification OTPs are time-limited and attempt-limited
+- API responses avoid unnecessary sensitive details
+
+**Error Handling:**
+- \`400\`: Validation error (invalid payload)
+- \`409\`: Email already registered
+- \`429\`: Too many requests / OTP throttling (if enforced)
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: RegisterDto })
-  @ApiResponse({ status: HttpStatus.CREATED, description: "Registration successful, verification code sent" })
+  @ApiBody({
+    type: RegisterDto,
+    examples: {
+      basic: {
+        summary: "Register with email and password",
+        value: { email: "user@example.com", password: "Password123!" },
+      },
+    },
+  })
+  @ApiResponse({
+    status: HttpStatus.CREATED,
+    description: "Registration successful (verification may be required)",
+    schema: {
+      example: {
+        success: true,
+        statusCode: 201,
+        message: "User registered successfully",
+        data: {
+          user: {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            email: "user@example.com",
+            name: null,
+            status: "pending_verification",
+            email_verified: false,
+            created_at: "2024-01-01T00:00:00.000Z",
+            updated_at: "2024-01-01T00:00:00.000Z",
+          },
+          tokens: {
+            access_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+            refresh_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+            expires_in: 900,
+            token_type: "Bearer",
+          },
+        },
+        timestamp: "2024-01-01T00:00:00.000Z",
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: "Validation error (invalid payload)" })
   @ApiResponse({ status: HttpStatus.CONFLICT, description: "Email already registered" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async register(@Body() dto: RegisterDto) {
     return this.registerUseCase.execute(dto);
   }
@@ -184,26 +266,50 @@ export class AuthController {
   @Post("google")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Login or sign up with Google",
+    summary: "Authenticate with Google (ID token)",
     description: `
-    **Google OAuth Flow (login + auto-signup)**
+**Google Sign-In Flow**
 
-    Authenticates a user via a Google ID token. Identity is keyed by Google's
-    stable subject (\`sub\`), not by email.
+Authenticates or registers a user using a Google ID token from the client.
 
-    **Process:**
-    1. Frontend obtains a Google ID token
-    2. Backend verifies the token server-side and reads \`sub\` + verified email
-    3. If a Google identity is already linked (by \`sub\`) -> sign in
-    4. Else if a local account exists for the verified email -> link identity and sign in
-    5. Else (verified email, no account) -> auto-create the account and sign in
+**Process:**
+1. Validates request payload (\`id_token\` required)
+2. Verifies the Google ID token server-side
+3. Extracts verified identity claims (email, subject, profile fields when available)
+4. Finds or creates the user account (per auth rules)
+5. Issues Onapulse access/refresh tokens and creates a session
+6. Returns the user profile and token pair
 
-    **Safety:** an unverified Google email is never trusted for linking or signup.
+**Client Integration:**
+- Obtain a Google \`id_token\` from Google Sign-In (web/mobile)
+- Send it to this endpoint; backend performs verification
+- Use returned Onapulse tokens for subsequent API calls
+
+**Security:**
+- Google token is verified server-side (never trust client-only identity)
+- Only verified claims are used
+- Session/device metadata may be recorded for security/audit
+
+**Error Handling:**
+- \`400\`: Validation error (missing/invalid payload)
+- \`401\`: Invalid or expired Google token
+- \`403\`: Account exists but is not allowed to sign in
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: GoogleAuthDto })
-  @ApiResponse({ status: HttpStatus.OK, description: "Google authentication successful" })
-  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid/unverified Google token" })
+  @ApiBody({
+    type: GoogleAuthDto,
+    examples: { basic: { summary: "Google ID token login", value: { id_token: "eyJhbGciOiJSUzI1NiIsImtpZCI6Ij..." } } },
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: "Google authentication successful",
+    schema: { example: { success: true, statusCode: 200, message: "Google login successful", data: { user: { id: "550e8400-e29b-41d4-a716-446655440000", email: "user@gmail.com", name: "John Doe", status: "active", email_verified: true }, tokens: { access_token: "eyJ...", refresh_token: "eyJ...", expires_in: 900, token_type: "Bearer" } } } },
+  })
+  @ApiBadRequestResponse({ description: "Validation error (missing/invalid token payload)" })
+  @ApiUnauthorizedResponse({ description: "Invalid or expired Google ID token" })
+  @ApiForbiddenResponse({ description: "Account is not allowed to sign in" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async googleAuth(@Body() dto: GoogleAuthDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
     const ua = req.headers["user-agent"];
     return this.googleAuthUseCase.execute(dto, {
@@ -222,26 +328,50 @@ export class AuthController {
   @Post("github")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Login or sign up with GitHub",
+    summary: "Authenticate with GitHub (OAuth access token)",
     description: `
-    **GitHub OAuth Flow (login + auto-signup)**
+**GitHub Sign-In Flow**
 
-    Authenticates a user via a GitHub OAuth authorization code. Identity is keyed
-    by GitHub's stable user id, not by email.
+Authenticates or registers a user using a GitHub OAuth access token.
 
-    **Process:**
-    1. Frontend completes GitHub OAuth and sends the \`code\`
-    2. Backend exchanges the code, fetches the GitHub user + verified emails
-    3. If a GitHub identity is already linked (by subject) -> sign in
-    4. Else if a local account exists for the verified email -> link identity and sign in
-    5. Else (verified email, no account) -> auto-create the account and sign in
+**Process:**
+1. Validates request payload (\`access_token\` required)
+2. Verifies token with GitHub APIs server-side
+3. Reads verified profile/email identity data
+4. Finds or creates the user account (per auth rules)
+5. Issues Onapulse access/refresh tokens and creates a session
+6. Returns the user profile and token pair
 
-    **Safety:** an unverified GitHub email is never trusted for linking or signup.
+**Client Integration:**
+- Complete GitHub OAuth on the client
+- Send the resulting GitHub access token to this endpoint
+- Use returned Onapulse tokens for subsequent API calls
+
+**Security:**
+- Token is validated server-side against GitHub
+- No third-party credentials are stored in plaintext
+- Session/device metadata may be recorded for security/audit
+
+**Error Handling:**
+- \`400\`: Validation error (missing/invalid payload)
+- \`401\`: Invalid or expired GitHub token
+- \`403\`: Account exists but is not allowed to sign in
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: GitHubAuthDto })
-  @ApiResponse({ status: HttpStatus.OK, description: "GitHub authentication successful" })
-  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid GitHub authorization" })
+  @ApiBody({
+    type: GitHubAuthDto,
+    examples: { basic: { summary: "GitHub OAuth token login", value: { access_token: "gho_xxxxxxxxxxxxxxxxxxxx" } } },
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: "GitHub authentication successful",
+    schema: { example: { success: true, statusCode: 200, message: "GitHub login successful", data: { user: { id: "550e8400-e29b-41d4-a716-446655440000", email: "user@example.com", name: "John Doe", status: "active", email_verified: true }, tokens: { access_token: "eyJ...", refresh_token: "eyJ...", expires_in: 900, token_type: "Bearer" } } } },
+  })
+  @ApiBadRequestResponse({ description: "Validation error (missing/invalid token payload)" })
+  @ApiUnauthorizedResponse({ description: "Invalid or expired GitHub access token" })
+  @ApiForbiddenResponse({ description: "Account is not allowed to sign in" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async githubAuth(@Body() dto: GitHubAuthDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
     const ua = req.headers["user-agent"];
     return this.githubAuthUseCase.execute(dto, {
@@ -260,27 +390,53 @@ export class AuthController {
   @Post("apple")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Login or sign up with Apple",
+    summary: "Authenticate with Apple (identity token)",
     description: `
-    **Apple Sign In (login + auto-signup)**
+**Apple Sign-In Flow**
 
-    Authenticates a user via a Sign in with Apple identity token. Identity is keyed
-    by Apple's stable subject (\`sub\`), not by email (Apple may relay/private-email
-    and only provides email on first consent).
+Authenticates or registers a user using an Apple identity token.
 
-    **Process:**
-    1. Client completes Sign in with Apple and sends the \`id_token\`
-    2. Backend verifies the token (Apple JWKS, iss/aud) and reads \`sub\` + verified email
-    3. If an Apple identity is already linked (by \`sub\`) -> sign in
-    4. Else if a local account exists for the verified email -> link identity and sign in
-    5. Else (verified email, no account) -> auto-create the account and sign in
+**Process:**
+1. Validates request payload (\`id_token\` required; optional name fields on first sign-in)
+2. Verifies the Apple identity token server-side
+3. Extracts verified identity claims (subject/email when provided)
+4. Finds or creates the user account (per auth rules)
+5. Issues Onapulse access/refresh tokens and creates a session
+6. Returns the user profile and token pair
 
-    **Safety:** an unverified Apple email is never trusted for linking or signup.
+**Apple-Specific Notes:**
+- Apple may provide name only on the first authorization; send \`first_name\` / \`last_name\` when available
+- Apple may return a private relay email; the verified token claim is used as provided
+- Persist Apple-provided profile fields client-side on first login if needed for UX
+
+**Security:**
+- Identity token is verified server-side
+- Session/device metadata may be recorded for security/audit
+- No Apple secrets/tokens are exposed in responses
+
+**Error Handling:**
+- \`400\`: Validation error (missing/invalid payload)
+- \`401\`: Invalid or expired Apple identity token
+- \`403\`: Account exists but is not allowed to sign in
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: AppleAuthDto })
-  @ApiResponse({ status: HttpStatus.OK, description: "Apple authentication successful" })
-  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid Apple token" })
+  @ApiBody({
+    type: AppleAuthDto,
+    examples: {
+      firstLogin: { summary: "First Apple sign-in (name may be present)", value: { id_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...", first_name: "John", last_name: "Doe" } },
+      returningLogin: { summary: "Returning Apple sign-in", value: { id_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..." } },
+    },
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: "Apple authentication successful",
+    schema: { example: { success: true, statusCode: 200, message: "Apple login successful", data: { user: { id: "550e8400-e29b-41d4-a716-446655440000", email: "user@privaterelay.appleid.com", name: "John Doe", status: "active", email_verified: true }, tokens: { access_token: "eyJ...", refresh_token: "eyJ...", expires_in: 900, token_type: "Bearer" } } } },
+  })
+  @ApiBadRequestResponse({ description: "Validation error (missing/invalid token payload)" })
+  @ApiUnauthorizedResponse({ description: "Invalid or expired Apple identity token" })
+  @ApiForbiddenResponse({ description: "Account is not allowed to sign in" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async appleAuth(@Body() dto: AppleAuthDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
     const ua = req.headers["user-agent"];
     return this.appleAuthUseCase.execute(dto, {
@@ -301,56 +457,50 @@ export class AuthController {
   @ApiOperation({
     summary: "Refresh access token",
     description: `
-    **Token Refresh Flow**
+**Token Refresh Flow**
 
-    Exchange a valid refresh token for new access + refresh tokens.
+Exchanges a valid refresh token for a new token pair (per rotation policy).
 
-    **Process:**
-    1. Validates refresh token signature and expiry
-    2. Blacklists the old refresh token (one-time use)
-    3. Generates new access + refresh token pair
-    4. Updates session mapping
+**Process:**
+1. Validates refresh token payload
+2. Verifies token signature/expiry and session validity
+3. Confirms the user/session is still allowed to authenticate
+4. Issues a new access token (and rotates refresh token if enabled)
+5. Returns the new token pair
 
-    **Security:**
-    - Refresh tokens are single-use (old token is blacklisted)
-    - New refresh token issued with each refresh
-    - Session remains active
+**When to Use:**
+- When a protected request fails with \`401\` because the access token expired
+- After refresh succeeds, retry the original request once
 
-    **Frontend Usage:**
-    1. Call this endpoint when \`access_token\` expires (401 response)
-    2. Store new tokens securely
-    3. Retry the original failed request
+**Recommended Client Flow:**
+1. Request returns \`401\` (expired access token)
+2. Call \`POST /auth/refresh\` with \`refresh_token\`
+3. Store new tokens atomically
+4. Retry original request
 
-    **Error Handling:**
-    - \`400\`: Validation errors
-    - \`401\`: Invalid or expired refresh token
-    - \`500\`: Internal server error
+**Security:**
+- Refresh tokens are validated against server-side session/auth state
+- Revoked/rotated refresh tokens must be rejected
+- Never log token values
+
+**Error Handling:**
+- \`400\`: Validation error (missing/invalid payload)
+- \`401\`: Invalid, expired, or revoked refresh token
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: RefreshTokenDto })
+  @ApiBody({
+    type: RefreshTokenDto,
+    examples: { basic: { summary: "Refresh token exchange", value: { refresh_token: "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..." } } },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
     description: "Token refreshed successfully",
-    schema: {
-      example: {
-        success: true,
-        statusCode: 200,
-        message: "Token refreshed successfully",
-        data: {
-          tokens: {
-            access_token: "eyJ...",
-            refresh_token: "eyJ...",
-            expires_in: 86400,
-            token_type: "Bearer",
-          },
-        },
-      },
-    },
+    schema: { example: { success: true, statusCode: 200, message: "Token refreshed successfully", data: { tokens: { access_token: "eyJ...", refresh_token: "eyJ...", expires_in: 900, token_type: "Bearer" } }, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
-  @ApiResponse({
-    status: HttpStatus.UNAUTHORIZED,
-    description: "Invalid or expired refresh token",
-  })
+  @ApiBadRequestResponse({ description: "Validation error (missing/invalid payload)" })
+  @ApiUnauthorizedResponse({ description: "Invalid, expired, or revoked refresh token" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async refresh(@Body() dto: RefreshTokenDto) {
     return this.refreshTokenUseCase.execute(dto);
   }
@@ -364,45 +514,39 @@ export class AuthController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Logout and invalidate tokens",
+    summary: "Logout and invalidate current session",
     description: `
-    **Logout Flow**
+**Logout Flow**
 
-    Invalidates current session and blacklists access token.
+Invalidates the current authenticated session/token so it can no longer be used.
 
-    **Process:**
-    1. Validates access token
-    2. Blacklists token (prevents reuse)
-    3. Invalidates session
-    4. Returns success
+**Process:**
+1. Authenticates the request via bearer access token
+2. Resolves the current session/token context
+3. Invalidates session/token server-side
+4. Returns a success response
 
-    **Security:**
-    - Access token is blacklisted until expiry
-    - Session is immediately invalidated
-    - Refresh token for this session is also invalidated
+**Client Behavior:**
+- Clear local access/refresh tokens after successful logout
+- If a protected call returns \`401\`, clear local auth state
 
-    **Frontend Usage:**
-    1. Clear stored tokens from local storage/secure storage
-    2. Redirect to login screen
-    3. Optionally call this endpoint for server-side invalidation
+**Security:**
+- Requires a valid access token
+- Revoked sessions/tokens should fail subsequent authenticated requests
+- Token values should never be logged
 
-    **Error Handling:**
-    - \`401\`: Invalid or missing token
-    - \`500\`: Internal server error (but logout still succeeds)
+**Error Handling:**
+- \`401\`: Missing, invalid, or expired access token
+- \`500\`: Internal server error
     `,
   })
   @ApiResponse({
     status: HttpStatus.OK,
-    description: "Logged out successfully",
-    schema: {
-      example: {
-        success: true,
-        statusCode: 200,
-        message: "Logged out successfully",
-        data: null,
-      },
-    },
+    description: "Logout successful",
+    schema: { example: { success: true, statusCode: 200, message: "Logged out successfully", data: null, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
+  @ApiUnauthorizedResponse({ description: "Missing or invalid access token" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async logout(@Req() req: { headers: Record<string, string | string[] | undefined> }) {
     const authHeader = req.headers.authorization;
     const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
@@ -418,61 +562,52 @@ export class AuthController {
   @Post("forgot-password")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Request password reset OTP",
+    summary: "Request a password reset OTP",
     description: `
-    **Forgot Password Flow**
+**Forgot Password Flow (OTP)**
 
-    Sends a password reset OTP to the user's email.
+Starts a password reset by sending a one-time OTP to the user's email (if the account exists).
 
-    **Process:**
-    1. Validates email format
-    2. Checks if user exists (but doesn't reveal this)
-    3. Invalidates any existing pending reset OTPs
-    4. Generates new 6-digit OTP
-    5. Stores OTP with 10-minute expiry
-    6. Returns reference for reset password endpoint
+**Process:**
+1. Validates email payload
+2. Looks up the account by normalized email
+3. If eligible, generates a time-limited OTP and reset reference
+4. Sends the OTP via email
+5. Returns a generic success response
 
-    **Security:**
-    - Always returns success (prevents email enumeration)
-    - If email doesn't exist, no OTP is sent but response is same
-    - Previous OTPs are invalidated when new one is generated
+**Response Behavior (Important):**
+- Returns a generic success message to prevent email enumeration
+- Unknown emails should not produce a distinct error response
 
-    **Development/Staging:**
-    - OTP_FIXED_CODE may optionally set a fixed six-digit code for local development
-    - OTP is included in response for debugging
+**Frontend Flow:**
+1. User submits email
+2. Call this endpoint
+3. Show generic confirmation message
+4. Collect OTP + new password
+5. Call \`POST /auth/reset-password\`
 
-    **Production:**
-    - OTP is randomly generated 6-digit code
-    - OTP is sent via email service
-    - OTP is NOT included in response
+**Security:**
+- OTP is time-limited and attempt-limited
+- Prior unused reset OTPs may be invalidated when a new one is issued
+- No account-existence leakage in normal responses
 
-    **Frontend Flow:**
-    1. User enters email
-    2. Call this endpoint
-    3. Show "Check your email" message
-    4. Navigate to OTP entry screen
-    5. Use \`reference\` for reset password API call
-
-    **Error Handling:**
-    - \`400\`: Invalid email format
-    - \`500\`: Internal server error
+**Error Handling:**
+- \`400\`: Validation error (invalid email)
+- \`429\`: Too many requests (if rate limited)
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: ForgotPasswordDto })
+  @ApiBody({
+    type: ForgotPasswordDto,
+    examples: { basic: { summary: "Request password reset OTP", value: { email: "user@example.com" } } },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
-    description: "Password reset OTP sent (or would be sent)",
-    schema: {
-      example: {
-        success: true,
-        statusCode: 200,
-        message: "If the email exists, a password reset OTP has been sent",
-        data: {
-          reference: "otp_password_reset_...",
-        },
-      },
-    },
+    description: "Generic success response (sent if account exists)",
+    schema: { example: { success: true, statusCode: 200, message: "If an account exists with this email, you will receive a password reset code shortly.", data: { message: "If an account exists with this email, you will receive a password reset code shortly.", reference: "otp_password_reset_abc123", expires_in: 300 }, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
+  @ApiBadRequestResponse({ description: "Validation error (invalid email)" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
     const useCaseDto: ForgotPasswordDto = { email: dto.email };
     return this.forgotPasswordUseCase.execute(useCaseDto);
@@ -488,56 +623,52 @@ export class AuthController {
   @ApiOperation({
     summary: "Reset password with OTP",
     description: `
-    **Reset Password Flow**
+**Password Reset Completion Flow**
 
-    Resets user password using the OTP received via email.
+Completes password reset using the OTP reference/code sent to the user's email.
 
-    **Process:**
-    1. Validates OTP reference and code
-    2. Checks OTP expiry and attempt limits
-    3. Verifies OTP code matches
-    4. Hashes new password
-    5. Updates user password
-    6. Invalidates all user sessions (force re-login)
-    7. Returns success
+**Process:**
+1. Validates payload (reference, OTP, email, new password)
+2. Verifies OTP reference/code against the stored reset request
+3. Checks OTP expiry and attempt limits
+4. Hashes and stores the new password
+5. Invalidates the used OTP (and may revoke sessions per security policy)
+6. Returns success
 
-    **Security:**
-    - OTP expires after 10 minutes
-    - Maximum 3 attempts per OTP
-    - All sessions are invalidated after password reset
-    - User must login again on all devices
+**Request Notes:**
+- \`reference\` comes from \`POST /auth/forgot-password\`
+- \`otp\` is a 6-letter code (A-Z)
+- \`new_password\` must satisfy password policy (min 8 chars)
 
-    **Frontend Flow:**
-    1. User receives OTP via email
-    2. User enters OTP and new password
-    3. Call this endpoint with \`reference\`, \`otp\`, \`email\`, \`new_password\`
-    4. Show success message
-    5. Navigate to login screen
+**Frontend Flow:**
+1. User requests reset OTP
+2. User submits OTP + new password
+3. Call this endpoint
+4. On success, redirect to login
 
-    **Error Handling:**
-    - \`400\`: Invalid/expired OTP, password validation errors
-    - \`404\`: OTP reference not found
-    - \`500\`: Internal server error
+**Security:**
+- OTPs are single-use and time-limited
+- Passwords are hashed before storage
+- Responses avoid exposing sensitive account details
+
+**Error Handling:**
+- \`400\`: Validation error or invalid/expired OTP
+- \`404\`: OTP reference not found (if applicable)
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: ResetPasswordDto })
+  @ApiBody({
+    type: ResetPasswordDto,
+    examples: { basic: { summary: "Complete password reset", value: { reference: "otp_password_reset_abc123", otp: "ABCDEF", email: "user@example.com", new_password: "NewPassword123!" } } },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
     description: "Password reset successfully",
-    schema: {
-      example: {
-        success: true,
-        statusCode: 200,
-        message:
-          "Password reset successfully. Please login with your new password.",
-        data: null,
-      },
-    },
+    schema: { example: { success: true, statusCode: 200, message: "Password reset successfully. Please login with your new password.", data: null, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
-  @ApiResponse({
-    status: HttpStatus.BAD_REQUEST,
-    description: "Invalid or expired OTP",
-  })
+  @ApiBadRequestResponse({ description: "Invalid/expired OTP or validation error" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "OTP reference not found" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async resetPassword(@Body() dto: ResetPasswordDto) {
     const useCaseDto: ResetPasswordDto = { ...dto };
     return this.resetPasswordUseCase.execute(useCaseDto);
@@ -552,32 +683,51 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: "Change or set password",
+    summary: "Change password (or set password for social account)",
     description: `
-    **Change / Set Password Flow**
+**Change / Set Password Flow**
 
-    Updates the authenticated user's password.
+Updates the authenticated user's password. Also supports first-time password setup for social-login accounts that do not yet have a local password.
 
-    **Process:**
-    1. If the account already has a password, \`current_password\` is required and verified
-    2. If the account was created via Google (no password yet), \`current_password\` is omitted
-       and a password is set so the user can also sign in with email and password
-    3. Hashes and stores the new password
+**Process:**
+1. Authenticates request via bearer access token
+2. Validates new password payload
+3. If a local password already exists, verifies \`current_password\`
+4. If no local password exists (social-only account), allows setting one without \`current_password\`
+5. Hashes and stores the new password
+6. Returns success
 
-    **Security:**
-    - Requires a valid access token
-    - Current password must match when one already exists
+**Request Rules:**
+- \`current_password\` is required when a password already exists
+- \`current_password\` may be omitted for social-only accounts setting a password for the first time
+- \`new_password\` must satisfy password policy (min 8 chars)
+
+**Security:**
+- Requires a valid access token
+- Current password is verified before change (when applicable)
+- Passwords are never returned in responses
+
+**Error Handling:**
+- \`400\`: Validation error or current password missing/incorrect
+- \`401\`: Missing or invalid access token
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: ChangePasswordDto })
+  @ApiBody({
+    type: ChangePasswordDto,
+    examples: {
+      changeExisting: { summary: "Change existing password", value: { current_password: "CurrentPass123!", new_password: "NewPassword123!" } },
+      setFirstPassword: { summary: "Set password for social-only account", value: { new_password: "NewPassword123!" } },
+    },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
     description: "Password updated successfully",
+    schema: { example: { success: true, statusCode: 200, message: "Password updated successfully", data: null, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
-  @ApiResponse({
-    status: HttpStatus.BAD_REQUEST,
-    description: "Current password is incorrect or required",
-  })
+  @ApiBadRequestResponse({ description: "Validation error or current password is incorrect/required" })
+  @ApiUnauthorizedResponse({ description: "Missing or invalid access token" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async changePassword(
     @Body() dto: ChangePasswordDto,
     @HttpUserId() userId: string,
@@ -593,55 +743,53 @@ export class AuthController {
   @Post("verify-email")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Verify email with OTP",
+    summary: "Verify email address with OTP",
     description: `
-    **Email Verification Flow**
+**Email Verification Flow**
 
-    Verifies user email address using the OTP sent during registration.
+Verifies a user's email address using the OTP sent during registration or resend-verification.
 
-    **Process:**
-    1. Validates OTP reference and code
-    2. Checks OTP expiry and attempt limits
-    3. Verifies OTP code matches
-    4. Updates user email verification status
-    5. Activates user account
-    6. Returns success
+**Process:**
+1. Validates payload (reference, OTP, email)
+2. Looks up the OTP verification request
+3. Checks OTP expiry and attempt limits
+4. Verifies the OTP code
+5. Marks email as verified and activates the account (per auth flow)
+6. Returns success
 
-    **Account Activation:**
-    - User status changes from \`pending_verification\` to \`active\`
-    - \`email_verified\` set to \`true\`
-    - User can now access all features
+**Request Notes:**
+- \`reference\` is returned by registration/resend-verification flow
+- \`otp\` is a 6-letter code (A-Z)
+- \`email\` must match the account the OTP was issued for
 
-    **Frontend Flow:**
-    1. User receives OTP via email after registration
-    2. User enters OTP on verification screen
-    3. Call this endpoint with \`reference\`, \`otp\`, \`email\`
-    4. Show success message
-    5. Navigate to dashboard
+**Frontend Flow:**
+1. User receives OTP after registration
+2. User enters OTP on verification screen
+3. Call this endpoint
+4. Route to login/dashboard/onboarding on success
 
-    **Error Handling:**
-    - \`400\`: Invalid/expired OTP
-    - \`404\`: OTP reference not found
-    - \`500\`: Internal server error
+**Security:**
+- OTPs are single-use, time-limited, and attempt-limited
+- Request metadata (IP/user-agent) may be captured for audit/security
+
+**Error Handling:**
+- \`400\`: Invalid/expired OTP or validation error
+- \`404\`: OTP reference not found
+- \`500\`: Internal server error
     `,
   })
-  @ApiBody({ type: VerifyEmailDto })
+  @ApiBody({
+    type: VerifyEmailDto,
+    examples: { basic: { summary: "Verify email with OTP", value: { reference: "otp_email_verification_abc123", otp: "ABCDEF", email: "user@example.com" } } },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
     description: "Email verified successfully",
-    schema: {
-      example: {
-        success: true,
-        statusCode: 200,
-        message: "Email verified successfully",
-        data: null,
-      },
-    },
+    schema: { example: { success: true, statusCode: 200, message: "Email verified successfully", data: null, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
-  @ApiResponse({
-    status: HttpStatus.BAD_REQUEST,
-    description: "Invalid or expired OTP",
-  })
+  @ApiBadRequestResponse({ description: "Invalid/expired OTP or validation error" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "OTP reference not found" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async verifyEmail(@Body() dto: VerifyEmailDto, @Req() req: { ip?: string; headers: Record<string, string | string[] | undefined> }) {
     const ua = req.headers["user-agent"];
     return this.verifyEmailUseCase.execute(dto, {
@@ -659,14 +807,50 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: "Resend email verification OTP",
-    description:
-      "Resends the email verification OTP to the user's email address. Invalidates any existing pending verification OTPs and generates a new one. Always returns success to prevent email enumeration.",
+    description: `
+**Resend Email Verification Flow**
+
+Issues a new email verification OTP for an account that has not completed verification.
+
+**Process:**
+1. Validates email payload
+2. Looks up the account by normalized email
+3. If eligible, invalidates/rotates previous pending verification OTPs
+4. Generates and sends a new verification OTP
+5. Returns a generic/safe success response
+
+**Response Behavior (Important):**
+- Response is intentionally generic to avoid email/account enumeration
+- May return success even when no email is sent (unknown/already-verified), depending on policy
+
+**Frontend Flow:**
+1. User clicks "Resend code"
+2. Call this endpoint
+3. Show confirmation and allow entry of the new OTP
+
+**Security:**
+- Rate limiting/throttling may be applied
+- OTPs are time-limited and attempt-limited
+- Previous pending OTPs should not remain valid after resend
+
+**Error Handling:**
+- \`400\`: Validation error (invalid email)
+- \`429\`: Too many resend attempts (if rate limited)
+- \`500\`: Internal server error
+    `,
   })
-  @ApiBody({ type: ResendVerificationDto })
+  @ApiBody({
+    type: ResendVerificationDto,
+    examples: { basic: { summary: "Resend verification code", value: { email: "user@example.com" } } },
+  })
   @ApiResponse({
     status: HttpStatus.OK,
-    description: "Verification email resent if email exists",
+    description: "Verification email resent if account is eligible",
+    schema: { example: { success: true, statusCode: 200, message: "If an account exists with this email, a verification code has been sent.", data: null, timestamp: "2024-01-01T00:00:00.000Z" } },
   })
+  @ApiBadRequestResponse({ description: "Validation error (invalid email)" })
+  @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: "Too many resend attempts" })
+  @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async resendVerification(@Body() dto: ResendVerificationDto) {
     return this.resendVerificationUseCase.execute(dto.email);
   }

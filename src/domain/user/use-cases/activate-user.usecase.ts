@@ -22,6 +22,7 @@ export class ActivateUserUseCase {
   async execute(
     data: ActivateUserDto,
   ): Promise<IApiResponse<ActivateUserData>> {
+    this.logger.entry('Executing ActivateUserUseCase', { userId: data.userId });
     try {
       const user = await this.userRepo.findByIdDomain(data.userId);
       if (!user) {

@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { OrganizationMembership as OrganizationMembershipEntity } from "@/infrastructure/database/organization-membership/organization-membership.entity";
+import { OrganizationMembership } from "../entities/organization-membership.entity";
 import { MembershipRole } from "@/common";
 import { IApiResponse } from "@/common/interface/response.interface";
 import { StructuredLogger } from "@/common/logging/structured-logger";
@@ -11,7 +12,7 @@ import {
   createNotFoundError,
   createPermissionDeniedError,
 } from "@/common/responses";
-import { RecordAuditEventService } from "@/domain/audit/record-audit-event.service";
+import { RecordAuditEventUseCase } from "@/domain/audit/use-cases/record-audit-event.usecase";
 import { OrganizationMembershipRepository } from "@/infrastructure/database/organization-membership/organization-membership.repository";
 import { MembershipMutationData } from "../interface/organization-membership.interface";
 import { UpdateOrganizationMemberRoleInput } from "../interface/organization.interface";
@@ -32,13 +33,14 @@ export class UpdateOrganizationMemberRoleUseCase {
   constructor(
     private readonly membershipRepo: OrganizationMembershipRepository,
     private readonly policy: OrganizationPolicy,
-    private readonly audit: RecordAuditEventService,
+    private readonly recordAuditEvent: RecordAuditEventUseCase,
     @Inject(DataSource) private readonly dataSource: DataSource,
   ) {}
 
   async execute(
     input: UpdateOrganizationMemberRoleInput,
   ): Promise<IApiResponse<MembershipMutationData>> {
+    this.logger.entry('Executing UpdateOrganizationMemberRoleUseCase', { organizationId: input.organizationId, actorUserId: input.actorUserId, memberUserId: input.memberUserId, role: input.role });
     try {
       const actor = await this.membershipRepo.findActiveMembershipDomain(
         input.organizationId,
@@ -125,7 +127,7 @@ export class UpdateOrganizationMemberRoleUseCase {
         return ResponseBuilder.error(createNotFoundError("Membership", "userId"));
       }
 
-      const updated = (await import("../entities/organization-membership.entity")).OrganizationMembership.fromPersistence({
+      const updated = OrganizationMembership.fromPersistence({
         id: result.row.id,
         organization_id: result.row.organization_id,
         user_id: result.row.user_id,
@@ -135,7 +137,7 @@ export class UpdateOrganizationMemberRoleUseCase {
         updated_at: result.row.updated_at,
       });
 
-      await this.audit.record({
+      await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
         actor_user_id: input.actorUserId,
         action: "membership.role_changed",

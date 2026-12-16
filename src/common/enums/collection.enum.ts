@@ -13,4 +13,5 @@ export enum Collections {
   SYNC_RUNS = "sync_runs",
   INGESTED_EVENTS = "ingested_events",
   CURRENT_STATE_RECORDS = "current_state_records",
+  SYNC_DEAD_LETTERS = "sync_dead_letters",
 }

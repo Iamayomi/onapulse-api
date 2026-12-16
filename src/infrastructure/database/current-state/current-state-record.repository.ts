@@ -19,4 +19,14 @@ export class CurrentStateRecordRepository extends TypeOrmBaseRepository<CurrentS
       )
       .execute();
   }
+
+  async listForSource(orgId: string, dataSourceId: string, afterId?: string, limit = 500): Promise<CurrentStateRecord[]> {
+    const qb = this.repo.createQueryBuilder('r')
+      .where('r.organization_id = :orgId', { orgId })
+      .andWhere('r.data_source_id = :dataSourceId', { dataSourceId })
+      .orderBy('r.id', 'ASC')
+      .take(limit);
+    if (afterId) qb.andWhere('r.id > :afterId', { afterId });
+    return qb.getMany();
+  }
 }

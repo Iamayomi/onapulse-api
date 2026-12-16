@@ -148,6 +148,27 @@ export interface CloudinaryConfig {
 }
 
 /**
+ * ClickHouse Configuration
+ */
+export interface ClickHouseConfig {
+  enabled: boolean;
+  url: string;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  database: string;
+  request_timeout_ms: number;
+  backfill: {
+    enabled: boolean;
+    interval_ms: number;
+    startup_delay_ms: number;
+    batch_limit: number;
+    source_scan_limit: number;
+  };
+}
+
+/**
  * OTP Configuration
  */
 export interface OtpConfig {
@@ -233,6 +254,7 @@ export interface EnvironmentConfig {
   github: GitHubConfig;
   apple: AppleConfig;
   resend: ResendConfig;
+  clickhouse: ClickHouseConfig;
 }
 
 /**

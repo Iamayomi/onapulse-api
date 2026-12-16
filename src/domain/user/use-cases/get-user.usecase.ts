@@ -17,6 +17,7 @@ export class GetUserUseCase {
   constructor(private readonly userRepo: UserRepository) {}
 
   async execute(data: GetUserDto): Promise<IApiResponse<GetUserData>> {
+    this.logger.entry('Executing GetUserUseCase', { userId: data.id });
     try {
       const user = await this.userRepo.findByIdDomain(data.id);
       if (!user) {
