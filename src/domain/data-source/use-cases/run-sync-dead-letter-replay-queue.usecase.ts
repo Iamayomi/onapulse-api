@@ -6,6 +6,7 @@ import type { EnvironmentConfig } from '@/config';
 import { DataSourceRepository } from '@/infrastructure/database/data-source/data-source.repository';
 import { QueueJobName, QueueName } from '@/infrastructure/queue/queue.constants';
 import { ReplaySyncDeadLettersUseCase } from './replay-sync-dead-letters.usecase';
+import { SyncDeadLetterRepository } from '@/infrastructure/database/sync-dead-letter/sync-dead-letter.repository';
 
 export interface ReplayDataSourceDeadLettersJob {
   organizationId: string;
@@ -25,6 +26,7 @@ export class RunSyncDeadLetterReplayQueueUseCase extends WorkerHost implements O
   constructor(
     private readonly config: ConfigService<EnvironmentConfig, true>,
     private readonly dataSourceRepo: DataSourceRepository,
+    private readonly deadLetterRepo: SyncDeadLetterRepository,
     private readonly replayDeadLetters: ReplaySyncDeadLettersUseCase,
     @InjectQueue(QueueName.SyncMaintenance)
     private readonly queue: Queue<ReplayDataSourceDeadLettersJob | Record<string, unknown>>,
@@ -65,6 +67,8 @@ export class RunSyncDeadLetterReplayQueueUseCase extends WorkerHost implements O
     if (job.name === QueueJobName.ScanSyncDeadLetters) {
       const sources = await this.dataSourceRepo.listActive(this.sourceScanLimit);
       for (const source of sources) {
+        const unresolved = await this.deadLetterRepo.countUnresolvedForSource(source.organization_id, source.id);
+        if (unresolved <= 0) continue;
         await this.queue.add(
           QueueJobName.ReplayDataSourceDeadLetters,
           { organizationId: source.organization_id, dataSourceId: source.id, limit: this.batchLimit },

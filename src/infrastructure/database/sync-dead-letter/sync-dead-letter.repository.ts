@@ -26,6 +26,14 @@ export class SyncDeadLetterRepository extends TypeOrmBaseRepository<SyncDeadLett
       .getMany();
   }
 
+  async countUnresolvedForSource(orgId: string, dataSourceId: string): Promise<number> {
+    return this.repo.createQueryBuilder('dl')
+      .where('dl.organization_id = :orgId', { orgId })
+      .andWhere('dl.data_source_id = :dataSourceId', { dataSourceId })
+      .andWhere('dl.resolved_at IS NULL')
+      .getCount();
+  }
+
   async markReplayed(id: string): Promise<void> {
     await this.repo.createQueryBuilder()
       .update(SyncDeadLetter)
