@@ -35,6 +35,7 @@ import { ResolveSyncDeadLetterUseCase } from "@/domain/data-source/use-cases/res
 import { ResetDataSourceSyncUseCase } from "@/domain/data-source/use-cases/reset-data-source-sync.usecase";
 import { ReplaySyncDeadLettersUseCase } from "@/domain/data-source/use-cases/replay-sync-dead-letters.usecase";
 import { BackfillClickHouseUseCase } from "@/domain/data-source/use-cases/backfill-clickhouse.usecase";
+import { EnqueueClickHouseBackfillUseCase } from "@/domain/data-source/use-cases/enqueue-clickhouse-backfill.usecase";
 import { DataSourceParamDto, OrgParamDto, RegisterDataSourceDto, RotateDataSourceCredentialDto, UpdateDataSourceSelectionDto } from "./dto/data-source.dto";
 
 type ReqWithId = { headers: Record<string, string | string[] | undefined> };
@@ -63,6 +64,7 @@ export class DataSourceController {
     private readonly resetSync: ResetDataSourceSyncUseCase,
     private readonly replayDeadLetters: ReplaySyncDeadLettersUseCase,
     private readonly backfillClickHouse: BackfillClickHouseUseCase,
+    private readonly enqueueClickHouseBackfill: EnqueueClickHouseBackfillUseCase,
   ) {}
 
   @Post()
@@ -670,18 +672,18 @@ Replays unresolved dead-letter events through the ingest pipeline.
   @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Trigger ClickHouse backfill (chunked/idempotent)",
+    summary: "Queue ClickHouse backfill (chunked/idempotent)",
     description: `
-**Trigger ClickHouse Backfill**
+**Queue ClickHouse Backfill**
 
-Runs a chunked Postgres-to-ClickHouse backfill for the selected data source (idempotent).
+Enqueues a chunked Postgres-to-ClickHouse backfill job for the selected data source (idempotent).
 
 **Process:**
 1. Authenticates caller and enforces owner/admin role
-2. Reads backfill cursor/config (or resets cursor when requested)
-3. Reads rows/events in chunks from source-of-truth store
-4. Upserts into ClickHouse idempotently
-5. Advances cursor and returns progress summary
+2. Validates the data source exists in the organization
+3. Enqueues a BullMQ backfill job (deduped by data source + cursor mode)
+4. Worker reads backfill cursor/config (or resets cursor when requested)
+5. Worker reads rows/events in chunks and upserts into ClickHouse idempotently
 
 **Request Notes:**
 - \`resetCursor\` (optional): restart backfill from beginning
@@ -689,7 +691,7 @@ Runs a chunked Postgres-to-ClickHouse backfill for the selected data source (ide
 
 **Security:**
 - Requires valid access token + owner/admin role
-- Action should be audited
+- Action is audited
 
 **Error Handling:** \`400/401/403/404/500\`.
     `,
@@ -697,13 +699,13 @@ Runs a chunked Postgres-to-ClickHouse backfill for the selected data source (ide
   @ApiParam({ name: "organizationId", description: "Organization ID" })
   @ApiParam({ name: "dataSourceId", description: "Data source ID" })
   @ApiBody({ schema: { type: 'object', properties: { resetCursor: { type: 'boolean', example: false }, limit: { type: 'number', example: 500 } } } })
-  @ApiOkResponse({ description: "Backfill run completed/started for chunk" })
+  @ApiOkResponse({ description: "Backfill job queued" })
   @ApiUnauthorizedResponse({ description: "Missing or invalid access token" })
   @ApiForbiddenResponse({ description: "Insufficient organization role" })
   @ApiNotFoundResponse({ description: "Data source not found" })
   @ApiInternalServerErrorResponse({ description: "Internal server error" })
-  async backfill(@HttpUserId() actorUserId: string, @Param() params: DataSourceParamDto, @Body() body: { resetCursor?: boolean; limit?: number } = {}, @Req() req: ReqWithId) {
-    return this.backfillClickHouse.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any), resetCursor: !!body?.resetCursor, limit: body?.limit });
+  async backfill(@HttpUserId() userId: string, @Param() params: DataSourceParamDto, @Body() body: { resetCursor?: boolean; limit?: number }, @Req() req: ReqWithId) {
+    return this.enqueueClickHouseBackfill.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId: userId, requestId: RequestContextUtil.getRequestId(req as any), resetCursor: !!body?.resetCursor, limit: body?.limit });
   }
 
   @Post(":dataSourceId/sync/reset")

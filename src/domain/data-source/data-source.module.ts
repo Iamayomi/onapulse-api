@@ -24,6 +24,7 @@ import { ResetDataSourceSyncUseCase } from "./use-cases/reset-data-source-sync.u
 import { ReplaySyncDeadLettersUseCase } from "./use-cases/replay-sync-dead-letters.usecase";
 import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.usecase";
 import { RunClickHouseBackfillQueueUseCase } from "./use-cases/run-clickhouse-backfill-queue.usecase";
+import { EnqueueClickHouseBackfillUseCase } from "./use-cases/enqueue-clickhouse-backfill.usecase";
 import { ClickHouseModule } from "@/infrastructure/clickhouse/clickhouse.module";
 import { BullModule } from "@nestjs/bullmq";
 import { QueueName } from "@/infrastructure/queue/queue.constants";
@@ -51,6 +52,7 @@ const useCases = [
   ResetDataSourceSyncUseCase,
   ReplaySyncDeadLettersUseCase,
   BackfillClickHouseUseCase,
+  EnqueueClickHouseBackfillUseCase,
 ];
 
 @Module({
