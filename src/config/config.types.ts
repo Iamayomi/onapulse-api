@@ -168,6 +168,16 @@ export interface ClickHouseConfig {
   };
 }
 
+export interface SyncMaintenanceConfig {
+  dead_letter_replay: {
+    enabled: boolean;
+    interval_ms: number;
+    startup_delay_ms: number;
+    batch_limit: number;
+    source_scan_limit: number;
+  };
+}
+
 /**
  * OTP Configuration
  */
@@ -255,6 +265,7 @@ export interface EnvironmentConfig {
   apple: AppleConfig;
   resend: ResendConfig;
   clickhouse: ClickHouseConfig;
+  sync_maintenance: SyncMaintenanceConfig;
 }
 
 /**

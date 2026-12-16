@@ -23,7 +23,7 @@ export class ReplaySyncDeadLettersUseCase {
   async execute(input: {
     organizationId: string;
     dataSourceId: string;
-    actorUserId: string;
+    actorUserId?: string | null;
     requestId?: string;
     limit?: number;
   }): Promise<
@@ -87,11 +87,11 @@ export class ReplaySyncDeadLettersUseCase {
 
       await this.recordAuditEvent.execute({
         organization_id: input.organizationId,
-        actor_user_id: input.actorUserId,
+        actor_user_id: input.actorUserId ?? null,
         action: AuditAction.DATA_SOURCE_DEAD_LETTERS_REPLAYED,
         resource_type: AuditResourceType.DATA_SOURCE,
         resource_id: source.id,
-        metadata: { attempted: rows.length, replayed, resolved },
+        metadata: { attempted: rows.length, replayed, resolved, triggeredBy: input.actorUserId ? 'user' : 'system' },
         request_id: input.requestId,
       });
 

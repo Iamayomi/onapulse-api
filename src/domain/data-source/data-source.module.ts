@@ -24,6 +24,7 @@ import { ResetDataSourceSyncUseCase } from "./use-cases/reset-data-source-sync.u
 import { ReplaySyncDeadLettersUseCase } from "./use-cases/replay-sync-dead-letters.usecase";
 import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.usecase";
 import { RunClickHouseBackfillQueueUseCase } from "./use-cases/run-clickhouse-backfill-queue.usecase";
+import { RunSyncDeadLetterReplayQueueUseCase } from "./use-cases/run-sync-dead-letter-replay-queue.usecase";
 import { EnqueueClickHouseBackfillUseCase } from "./use-cases/enqueue-clickhouse-backfill.usecase";
 import { ClickHouseModule } from "@/infrastructure/clickhouse/clickhouse.module";
 import { BullModule } from "@nestjs/bullmq";
@@ -61,8 +62,9 @@ const useCases = [
     AuditModule,
     ClickHouseModule,
     BullModule.registerQueue({ name: QueueName.ClickHouseBackfill }),
+    BullModule.registerQueue({ name: QueueName.SyncMaintenance }),
   ],
-  providers: [...useCases, RunClickHouseBackfillQueueUseCase],
+  providers: [...useCases, RunClickHouseBackfillQueueUseCase, RunSyncDeadLetterReplayQueueUseCase],
   exports: useCases,
 })
 

@@ -308,6 +308,16 @@ export const configurationFactory = (): EnvironmentConfig => {
     },
   };
 
+  const sync_maintenance = {
+    dead_letter_replay: {
+      enabled: parseBoolean(process.env.SYNC_DEAD_LETTER_REPLAY_WORKER_ENABLED, false),
+      interval_ms: parseNumber(process.env.SYNC_DEAD_LETTER_REPLAY_INTERVAL_MS, 60000),
+      startup_delay_ms: parseNumber(process.env.SYNC_DEAD_LETTER_REPLAY_STARTUP_DELAY_MS, 15000),
+      batch_limit: parseNumber(process.env.SYNC_DEAD_LETTER_REPLAY_BATCH_LIMIT, 100),
+      source_scan_limit: parseNumber(process.env.SYNC_DEAD_LETTER_REPLAY_SOURCE_SCAN_LIMIT, 100),
+    },
+  };
+
   const config: EnvironmentConfig = {
     app,
     jwt,
@@ -328,6 +338,7 @@ export const configurationFactory = (): EnvironmentConfig => {
     apple,
     resend,
     clickhouse,
+    sync_maintenance,
   };
 
   // Validate here rather than through ConfigModule's `validate` option: Nest

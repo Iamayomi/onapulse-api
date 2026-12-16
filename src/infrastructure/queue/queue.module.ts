@@ -2,6 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { EnvironmentConfig } from '@/config';
+import { QueueName } from './queue.constants';
 
 @Module({
   imports: [
@@ -20,6 +21,8 @@ import type { EnvironmentConfig } from '@/config';
         };
       },
     }),
+    BullModule.registerQueue({ name: QueueName.ClickHouseBackfill }),
+    BullModule.registerQueue({ name: QueueName.SyncMaintenance }),
   ],
   exports: [BullModule],
 })
