@@ -36,6 +36,7 @@ import { ResetDataSourceSyncUseCase } from "@/domain/data-source/use-cases/reset
 import { ReplaySyncDeadLettersUseCase } from "@/domain/data-source/use-cases/replay-sync-dead-letters.usecase";
 import { BackfillClickHouseUseCase } from "@/domain/data-source/use-cases/backfill-clickhouse.usecase";
 import { EnqueueClickHouseBackfillUseCase } from "@/domain/data-source/use-cases/enqueue-clickhouse-backfill.usecase";
+import { EnqueueSyncDeadLetterReplayUseCase } from "@/domain/data-source/use-cases/enqueue-sync-dead-letter-replay.usecase";
 import { DataSourceParamDto, OrgParamDto, RegisterDataSourceDto, RotateDataSourceCredentialDto, UpdateDataSourceSelectionDto } from "./dto/data-source.dto";
 
 type ReqWithId = { headers: Record<string, string | string[] | undefined> };
@@ -65,6 +66,7 @@ export class DataSourceController {
     private readonly replayDeadLetters: ReplaySyncDeadLettersUseCase,
     private readonly backfillClickHouse: BackfillClickHouseUseCase,
     private readonly enqueueClickHouseBackfill: EnqueueClickHouseBackfillUseCase,
+    private readonly enqueueSyncDeadLetterReplay: EnqueueSyncDeadLetterReplayUseCase,
   ) {}
 
   @Post()
@@ -640,32 +642,32 @@ Marks a dead-letter record as resolved after operator review/remediation.
   @OrgRoles(MembershipRole.OWNER, MembershipRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: "Replay unresolved dead-letter events through ingest",
+    summary: "Queue dead-letter replay through ingest",
     description: `
-**Replay Dead Letters**
+**Queue Dead-Letter Replay**
 
-Replays unresolved dead-letter events through the ingest pipeline.
+Enqueues a background replay of unresolved dead-letter events for a data source.
 
 **Process:**
 1. Authenticates caller and enforces owner/admin role
-2. Loads unresolved dead letters for the source
-3. Re-runs ingest/idempotency handling for replayable events
-4. Returns replay summary
+2. Validates the data source exists in the organization
+3. Enqueues a BullMQ replay job (deduped by data source)
+4. Worker re-runs ingest/idempotency handling for replayable events
 
-**Security:** Requires valid access token + owner/admin role. Action should be audited.
+**Security:** Requires valid access token + owner/admin role. Action is audited.
 
 **Error Handling:** \`400/401/403/404/500\`.
     `,
   })
   @ApiParam({ name: "organizationId", description: "Organization ID" })
   @ApiParam({ name: "dataSourceId", description: "Data source ID" })
-  @ApiOkResponse({ description: "Dead-letter replay completed" })
+  @ApiOkResponse({ description: "Dead-letter replay queued" })
   @ApiUnauthorizedResponse({ description: "Missing or invalid access token" })
   @ApiForbiddenResponse({ description: "Insufficient organization role" })
   @ApiNotFoundResponse({ description: "Data source not found" })
   @ApiInternalServerErrorResponse({ description: "Internal server error" })
   async replayDead(@HttpUserId() actorUserId: string, @Param() params: DataSourceParamDto, @Req() req: ReqWithId) {
-    return this.replayDeadLetters.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any) });
+    return this.enqueueSyncDeadLetterReplay.execute({ organizationId: params.organizationId, dataSourceId: params.dataSourceId, actorUserId, requestId: RequestContextUtil.getRequestId(req as any) });
   }
 
   @Post(":dataSourceId/sync/backfill-clickhouse")

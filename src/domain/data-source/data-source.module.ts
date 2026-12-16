@@ -26,6 +26,7 @@ import { BackfillClickHouseUseCase } from "./use-cases/backfill-clickhouse.useca
 import { RunClickHouseBackfillQueueUseCase } from "./use-cases/run-clickhouse-backfill-queue.usecase";
 import { RunSyncDeadLetterReplayQueueUseCase } from "./use-cases/run-sync-dead-letter-replay-queue.usecase";
 import { EnqueueClickHouseBackfillUseCase } from "./use-cases/enqueue-clickhouse-backfill.usecase";
+import { EnqueueSyncDeadLetterReplayUseCase } from "./use-cases/enqueue-sync-dead-letter-replay.usecase";
 import { ClickHouseModule } from "@/infrastructure/clickhouse/clickhouse.module";
 import { BullModule } from "@nestjs/bullmq";
 import { QueueName } from "@/infrastructure/queue/queue.constants";
@@ -54,6 +55,7 @@ const useCases = [
   ReplaySyncDeadLettersUseCase,
   BackfillClickHouseUseCase,
   EnqueueClickHouseBackfillUseCase,
+  EnqueueSyncDeadLetterReplayUseCase,
 ];
 
 @Module({
